@@ -24,7 +24,8 @@ jobs:
       - name: Checkout triggering vendor/sifli branch
         uses: actions/checkout@v4
         with:
-          path: ${{ env.VENDOR_SIFLI_DIR }}
+          repository: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
+          path: current-vendor-sifli
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
 
       - name: Install repo tool
