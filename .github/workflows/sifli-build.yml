@@ -1,0 +1,102 @@
+name: Sifli Build
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize]
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      OPENVELA_DIR: openvela
+      VENDOR_SIFLI_DIR: current-vendor-sifli
+      BOARD_CONFIG: ./vendor/sifli/boards/sf32lb52/sf32lb52_devkit_lcd/configs/nsh
+      MANIFEST_BRANCH: ${{ github.base_ref || github.ref_name }}
+      BUILD_IMAGE: ghcr.io/open-vela/openvela-ci-linux_from_apache-nuttx:latest
+
+    steps:
+      - name: Checkout triggering vendor/sifli branch
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
+          path: current-vendor-sifli
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+      - name: Install repo tool
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/bin"
+          curl -fsSL https://storage.googleapis.com/git-repo-downloads/repo -o "$HOME/bin/repo"
+          chmod a+x "$HOME/bin/repo"
+          echo "$HOME/bin" >> "$GITHUB_PATH"
+
+      - name: Free disk space
+        run: |
+          set -euo pipefail
+          sudo apt-get clean
+          sudo rm -rf /var/lib/apt/lists/*
+          sudo rm -rf /usr/share/dotnet /opt/ghc "$AGENT_TOOLSDIRECTORY"
+          sudo rm -rf /usr/local/lib/android /opt/hostedtoolcache/CodeQL
+          sudo docker image prune --all --force
+          sudo docker builder prune -a
+          sudo docker system prune -af
+          df -h
+
+      - name: Sync openvela source
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          git config --global url."https://x-access-token:${GITHUB_TOKEN}@github.com/".insteadOf "https://github.com/"
+          mkdir -p "${OPENVELA_DIR}"
+          cd "${OPENVELA_DIR}"
+          if ! repo init -u https://github.com/open-vela/manifests -b "${MANIFEST_BRANCH}" -m openvela.xml --group=default,platform-linux --depth=1 --git-lfs; then
+            echo "::warning::Manifest branch '${MANIFEST_BRANCH}' is unavailable; falling back to dev."
+            repo init -u https://github.com/open-vela/manifests -b dev -m openvela.xml --group=default,platform-linux --depth=1 --git-lfs
+          fi
+          repo sync -c -d --no-tags -j12
+
+      - name: Replace vendor/sifli with triggering branch
+        run: |
+          set -euo pipefail
+          rm -rf "${OPENVELA_DIR}/vendor/sifli"
+          mkdir -p "${OPENVELA_DIR}/vendor"
+          rsync -a --delete --exclude='.git' "${VENDOR_SIFLI_DIR}/" "${OPENVELA_DIR}/vendor/sifli/"
+          test -f "${OPENVELA_DIR}/${BOARD_CONFIG#./}/defconfig"
+
+      - name: Pull build image
+        run: docker pull "${BUILD_IMAGE}"
+
+      - name: Build sf32lb52_devkit_lcd nsh
+        run: |
+          set -euo pipefail
+          docker run --rm \
+            -v "${GITHUB_WORKSPACE}/${OPENVELA_DIR}":/workspace \
+            -w /workspace \
+            "${BUILD_IMAGE}" \
+            /bin/bash -lc "./build.sh ${BOARD_CONFIG} --cmake -j8"
+
+      - name: Check build result
+        run: |
+          set -euo pipefail
+          cd "${OPENVELA_DIR}"
+          artifacts="$(find cmake_out -type f \( -name nuttx -o -name '*.elf' -o -name '*.bin' \) -size +0c | sort || true)"
+          configs="$(find cmake_out -type f -name .config -size +0c | sort || true)"
+          if [ -z "${artifacts}" ]; then
+            echo "::error::No non-empty build artifacts found under cmake_out."
+            find cmake_out -maxdepth 4 -type f | sort | head -100
+            exit 1
+          fi
+          if [ -z "${configs}" ]; then
+            echo "::error::No non-empty .config found under cmake_out."
+            find cmake_out -maxdepth 4 -type f | sort | head -100
+            exit 1
+          fi
+          printf 'Build artifacts:\n%s\n' "${artifacts}"
+          printf 'Build configs:\n%s\n' "${configs}"
