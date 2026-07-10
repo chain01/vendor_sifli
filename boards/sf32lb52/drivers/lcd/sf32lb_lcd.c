@@ -31,10 +31,12 @@
 #include <string.h>
 #include <assert.h>
 #include <errno.h>
+#include <stdio.h>
 #include <debug.h>
 
 #include <nuttx/arch.h>
 #include <nuttx/board.h>
+#include <nuttx/irq.h>
 #include <nuttx/kmalloc.h>
 #include <nuttx/spi/spi.h>
 #include <nuttx/lcd/lcd.h>
@@ -63,6 +65,12 @@ const void *_lcd_drv_ref_co5300
   __attribute__((used, section(".rodata"))) = &__lcddriver_co5300;
 #endif
 
+#ifdef CONFIG_LCD_USING_EPD_SPI
+extern const lcd_drv_desc_t __lcddriver_epd_spi;
+const void *_lcd_drv_ref_epd_spi
+  __attribute__((used, section(".rodata"))) = &__lcddriver_epd_spi;
+#endif
+
 #ifdef CONFIG_LCD_USING_ILI8688E
 extern const lcd_drv_desc_t __lcddriver_ili8688e;
 const void *_lcd_drv_ref_ili8688e
@@ -83,6 +91,10 @@ struct sf32lb_lcd_dev_s
 
     FAR sem_t init_sem;
     FAR sem_t draw_sem;
+
+    volatile bool draw_busy;
+    volatile int draw_result;
+    uint32_t draw_timeout_count;
 
     int power;
     uint8_t bpp;
@@ -125,6 +137,11 @@ static lcd_drv_desc_t *find_right_driver(void)
 #ifdef CONFIG_LCD_USING_CO5300
   lcdinfo("Use configured lcd driver: co5300");
   return (lcd_drv_desc_t *)&__lcddriver_co5300;
+#endif
+
+#ifdef CONFIG_LCD_USING_EPD_SPI
+  lcdinfo("Use configured lcd driver: epd_spi");
+  return (lcd_drv_desc_t *)&__lcddriver_epd_spi;
 #endif
 
 #ifdef CONFIG_LCD_USING_ILI8688E
@@ -218,23 +235,170 @@ static void sf32lb_lcd_setarea(FAR struct sf32lb_lcd_dev_s *dev,
 }
 static void SendLayerDataCpltCbk(LCDC_HandleTypeDef *lcdc)
 {
-
-   //lcdinfo("SendLayerDataCpltCbk \r\n");
-
    if (lcdc->XferCpltCallback != NULL)
    {
        lcdc->XferCpltCallback = NULL;
-
-
+       lcdc->XferErrorCallback = NULL;
        struct sf32lb_lcd_dev_s *p_drvlcd = container_of(lcdc, struct sf32lb_lcd_dev_s, hlcdc);
+       p_drvlcd->draw_result = OK;
        sem_post(&p_drvlcd->draw_sem);
    }
-
 }
 
 static void SendLayerDataErrCbk(LCDC_HandleTypeDef *lcdc)
 {
-    lcdinfo("SendLayerDataErrCbk \r\n");
+    struct sf32lb_lcd_dev_s *p_drvlcd =
+      container_of(lcdc, struct sf32lb_lcd_dev_s, hlcdc);
+
+    lcdc->XferCpltCallback = NULL;
+    lcdc->XferErrorCallback = NULL;
+    p_drvlcd->draw_result = -EIO;
+    sem_post(&p_drvlcd->draw_sem);
+}
+
+static int sf32lb_lcd_wait_xfer(FAR struct sf32lb_lcd_dev_s *dev)
+{
+  struct timespec ts;
+  int ret;
+
+  if (!dev->draw_busy)
+    {
+      return OK;
+    }
+
+  clock_gettime(CLOCK_REALTIME, &ts);
+  ts.tv_nsec += 200 * 1000 * 1000;
+  if (ts.tv_nsec >= 1000000000L)
+    {
+      ts.tv_sec++;
+      ts.tv_nsec -= 1000000000L;
+    }
+
+  do
+    {
+      ret = sem_timedwait(&dev->draw_sem, &ts);
+    }
+  while (ret < 0 && errno == EINTR);
+
+  if (ret < 0)
+    {
+      if (errno != ETIMEDOUT)
+        {
+          return -errno;
+        }
+
+      /* Recover an EOF that is pending in the peripheral but was not
+       * dispatched through the NuttX IRQ path.  HAL_LCDC_IRQHandler clears
+       * EOF, changes State to READY and invokes the normal completion
+       * callback, which posts draw_sem.
+       */
+
+      if ((dev->hlcdc.Instance->IRQ & LCD_IF_IRQ_EOF_STAT) != 0)
+        {
+          printf("sf32lb_lcd: recover pending LCDC EOF irq=%08lx\n",
+                 (unsigned long)dev->hlcdc.Instance->IRQ);
+          HAL_LCDC_IRQHandler(&dev->hlcdc);
+          return sf32lb_lcd_wait_xfer(dev);
+        }
+
+      /* The HAL changes State to READY before invoking the completion
+       * callback.  If that callback/token was lost, READY proves that DMA no
+       * longer owns the LVGL buffer, so it is safe to recover the software
+       * state.  Never release a buffer while the controller is still BUSY.
+       */
+
+      if (dev->hlcdc.State != HAL_LCDC_STATE_BUSY)
+        {
+          lcdwarn("lcd xfer callback lost: state=%u result=%d irq=%08lx\n",
+                  dev->hlcdc.State, dev->draw_result,
+                  (unsigned long)dev->hlcdc.Instance->IRQ);
+          dev->hlcdc.XferCpltCallback = NULL;
+          dev->hlcdc.XferErrorCallback = NULL;
+          dev->draw_result = -EIO;
+          dev->draw_busy = false;
+          return -EIO;
+        }
+
+      if (dev->draw_timeout_count++ == 0)
+        {
+          printf("sf32lb_lcd: xfer timeout state=%u status=%08lx irq=%08lx "
+                 "cnt=%lu/%lu/%lu\n",
+                 dev->hlcdc.State,
+                 (unsigned long)dev->hlcdc.Instance->STATUS,
+                 (unsigned long)dev->hlcdc.Instance->IRQ,
+                 (unsigned long)dev->hlcdc.debug_cnt0,
+                 (unsigned long)dev->hlcdc.debug_cnt1,
+                 (unsigned long)dev->hlcdc.debug_cnt2);
+        }
+
+      return -ETIMEDOUT;
+    }
+
+  ret = dev->draw_result;
+  dev->draw_busy = false;
+  return ret;
+}
+
+static int sf32lb_lcd_start_xfer(FAR struct sf32lb_lcd_dev_s *dev,
+                                 FAR const uint8_t *buffer,
+                                 uint16_t x0, uint16_t y0,
+                                 uint16_t x1, uint16_t y1,
+                                 uint8_t area_flags)
+{
+  irqstate_t flags;
+  size_t pixels;
+  size_t xfer_bytes;
+
+  if (dev == NULL || dev->p_drv_ops == NULL ||
+      dev->p_drv_ops->p_ops == NULL ||
+      dev->p_drv_ops->p_ops->WriteMultiplePixels == NULL)
+    {
+      return -ENODEV;
+    }
+
+  flags = up_irq_save();
+  if (dev->draw_busy)
+    {
+      up_irq_restore(flags);
+      return -EBUSY;
+    }
+
+  dev->draw_busy = true;
+  dev->draw_result = -EINPROGRESS;
+  dev->draw_timeout_count = 0;
+  up_irq_restore(flags);
+
+  while (sem_trywait(&dev->draw_sem) == 0)
+    {
+    }
+
+  pixels = (size_t)(x1 - x0 + 1) * (size_t)(y1 - y0 + 1);
+  xfer_bytes = pixels * ((size_t)dev->bpp >> 3);
+  if (buffer != NULL && xfer_bytes > 0)
+    {
+      up_clean_dcache((uintptr_t)buffer, (uintptr_t)buffer + xfer_bytes);
+    }
+
+  sf32lb_lcd_setarea(dev, x0, y0, x1, y1);
+
+  /* Follow the SiFli SDK path: do not apply a one-shot TE override here.
+   * With CO5300 VSYNC enabled, HAL_LCDC_SendLayerData2Reg_IT() restores the
+   * default TE configuration for every real LCD transfer.  Explicitly using
+   * Next_Frame_TE(false) for non-first LVGL areas disables that protection and
+   * lets the panel scan partially updated GRAM. */
+
+  (void)area_flags;
+  dev->hlcdc.XferCpltCallback = SendLayerDataCpltCbk;
+  dev->hlcdc.XferErrorCallback = SendLayerDataErrCbk;
+  dev->hlcdc.debug_cnt0++;
+  dev->p_drv_ops->p_ops->WriteMultiplePixels(&dev->hlcdc, buffer,
+                                              x0, y0, x1, y1);
+
+#ifdef CONFIG_LCD_USING_EPD_SPI
+  dev->draw_result = OK;
+  dev->draw_busy = false;
+#endif
+  return OK;
 }
 
 
@@ -245,9 +409,7 @@ static void sf32lb_lcd_wrram(FAR struct sf32lb_lcd_dev_s *dev, FAR const uint8_t
    if (dev && dev->p_drv_ops && dev->p_drv_ops->p_ops 
    		  && dev->p_drv_ops->p_ops->WriteMultiplePixels)
    {
-       uint16_t new_x0, new_x1, new_y0, new_y1;
-  size_t pixels;
-  size_t xfer_bytes;
+         uint16_t new_x0, new_x1, new_y0, new_y1;
 
        DEBUGASSERT((x0 <= x1) && (y0 <= y1));
 
@@ -264,43 +426,14 @@ static void sf32lb_lcd_wrram(FAR struct sf32lb_lcd_dev_s *dev, FAR const uint8_t
        DEBUGASSERT((new_x1 - new_x0 + 1) <= dev->p_drv_ops->lcd_horizonal_res);
        DEBUGASSERT((new_y1 - new_y0 + 1) <= dev->p_drv_ops->lcd_vertical_res);
 
-        /* Ensure DMA reads the latest pixel data from memory. */
-
-        pixels = (size_t)(new_x1 - new_x0 + 1) * (size_t)(new_y1 - new_y0 + 1);
-        xfer_bytes = pixels * ((size_t)dev->bpp >> 3);
-        if (buffer != NULL && xfer_bytes > 0)
-        {
-          up_clean_dcache((uintptr_t)buffer, (uintptr_t)buffer + xfer_bytes);
-        }
-       
-        /* Drain stale completion tokens before starting a new transfer. */
-        while (sem_trywait(&(dev->draw_sem)) == 0)
-        {
-        }
-
-        dev->hlcdc.XferCpltCallback = SendLayerDataCpltCbk;
-        dev->hlcdc.XferErrorCallback = SendLayerDataErrCbk;
-        dev->hlcdc.debug_cnt0++;
-
-
-        dev->p_drv_ops->p_ops->WriteMultiplePixels(&dev->hlcdc, buffer, new_x0, new_y0, new_x1, new_y1);
-        //enable_low_power(&drv_lcd);
-        /* --------- Wait send complete (bounded wait) -----------------*/
-        {
-          struct timespec ts;
-          clock_gettime(CLOCK_REALTIME, &ts);
-          ts.tv_nsec += 200 * 1000 * 1000; /* 200ms */
-          if (ts.tv_nsec >= 1000000000L)
+        if (sf32lb_lcd_start_xfer(dev, buffer, new_x0, new_y0,
+                new_x1, new_y1, 0) == OK)
           {
-            ts.tv_sec += 1;
-            ts.tv_nsec -= 1000000000L;
+            while (sf32lb_lcd_wait_xfer(dev) == -ETIMEDOUT)
+              {
+                lcdwarn("lcd xfer still pending\n");
+              }
           }
-
-          if (sem_timedwait(&(dev->draw_sem), &ts) < 0)
-          {
-            lcdwarn("lcd xfer wait timeout: %d", errno);
-          }
-        }
 
    }
 }
@@ -458,7 +591,11 @@ static int sf32lb_lcd_putarea(FAR struct lcd_dev_s *dev,
   if ((size_t)stride == row_bytes)
     {
       fb_coord_t y = row_start;
-      const fb_coord_t chunk_rows = 24;
+#ifdef CONFIG_LCD_USING_EPD_SPI
+      const fb_coord_t chunk_rows = row_end - row_start + 1;
+#else
+  const fb_coord_t chunk_rows = 100;
+#endif
 
       while (y <= row_end)
         {
@@ -496,6 +633,41 @@ static int sf32lb_lcd_putarea(FAR struct lcd_dev_s *dev,
   sf32lb_lcd_ensure_display_on(priv);
 
   return OK;
+}
+
+static int sf32lb_lcd_ioctl(FAR struct lcd_dev_s *dev, int cmd,
+                            unsigned long arg)
+{
+  FAR struct sf32lb_lcd_dev_s *priv = (FAR struct sf32lb_lcd_dev_s *)dev;
+  FAR const struct lcddev_area_s *area;
+  size_t row_bytes;
+
+  switch (cmd)
+    {
+      case LCDDEVIO_PUTAREA_ASYNC:
+        area = (FAR const struct lcddev_area_s *)(uintptr_t)arg;
+        if (area == NULL || priv->bpp != 16 || !s_lcd_hw_ready)
+          {
+            return -EINVAL;
+          }
+
+        row_bytes = (size_t)(area->col_end - area->col_start + 1) * 2;
+        if ((size_t)area->stride != row_bytes)
+          {
+            return -ENOTSUP;
+          }
+
+        return sf32lb_lcd_start_xfer(priv, area->data,
+                                     area->col_start, area->row_start,
+                                     area->col_end, area->row_end,
+                                     area->flags);
+
+      case LCDDEVIO_WAITAREA:
+        return sf32lb_lcd_wait_xfer(priv);
+
+      default:
+        return -ENOTTY;
+    }
 }
 
 /****************************************************************************
@@ -719,7 +891,13 @@ static int sf32lb_lcd_getalignment(FAR struct lcd_dev_s *dev,
 
 static int lcdc1_isr(int irq, void *context, void *arg)
 {
-    HAL_LCDC_IRQHandler((LCDC_HandleTypeDef *)arg);
+  LCDC_HandleTypeDef *hlcdc = (LCDC_HandleTypeDef *)arg;
+
+  /* Keep printf out of IRQ context.  debug_cnt2 is reported by the
+   * completion callback or timeout trace in thread context. */
+
+  hlcdc->debug_cnt2++;
+  HAL_LCDC_IRQHandler(hlcdc);
 
     
     return OK;
@@ -727,7 +905,6 @@ static int lcdc1_isr(int irq, void *context, void *arg)
 
 static int lcd_hw_setup_thread_entry(int argc, FAR char *argv[])
 {
-    lcd_drv_desc_t *p_drv_ops = s_drv_lcd.p_drv_ops;
   int ret;
   int retry;
 
@@ -754,23 +931,6 @@ static int lcd_hw_setup_thread_entry(int argc, FAR char *argv[])
         usleep(100 * 1000);
       }
 #endif
-
-    if (p_drv_ops && p_drv_ops->p_ops && p_drv_ops->p_ops->Init)
-    {
-        p_drv_ops->p_ops->Init(&s_drv_lcd.hlcdc);
-    }
-
-#ifdef SOC_BF0_HCPU     /* gpio1 only work on hcpu */
-    irq_attach(NX_IRQ(LCDC1_IRQn), lcdc1_isr, (void *)&s_drv_lcd.hlcdc);
-    up_enable_irq(NX_IRQ(LCDC1_IRQn));
-#endif /* SOC_BF0_HCPU */
-
-    HAL_LCDC_SetBgColor(&s_drv_lcd.hlcdc, 0, 0, 0);
-    HAL_LCDC_LayerReset(&s_drv_lcd.hlcdc, HAL_LCDC_LAYER_DEFAULT);
-    HAL_LCDC_LayerSetFormat(&s_drv_lcd.hlcdc, HAL_LCDC_LAYER_DEFAULT,
-                            LCDC_PIXEL_FORMAT_RGB565);
-
-    s_lcd_hw_ready = true;
 
     return OK;
 }
@@ -836,6 +996,7 @@ static int lcd_init_thread_entry(int argc, FAR char *argv[])
 	 */
 	if (p_drv_ops && p_drv_ops->p_ops && p_drv_ops->p_ops->Init)
 	{
+    printf("sf32lb_lcd: call panel Init %s\n", p_drv_ops->name);
 		p_drv_ops->p_ops->Init(&s_drv_lcd.hlcdc);
 	}
 
@@ -847,6 +1008,31 @@ static int lcd_init_thread_entry(int argc, FAR char *argv[])
 		syslog(LOG_ERR, "ERROR: No LCD driver found, skip device register\n");
 		return -ENODEV;
 	}
+
+    /* Finish LCDC setup before publishing /dev/lcd0.  Previously lcddev was
+     * registered first and lcd_hw reset/initialized the panel a second time
+     * in the background.  LVGL could render the complete benchmark during
+     * that reset window: all flushes were rejected or overwritten and the
+     * panel remained black even though rendering statistics looked normal.
+     */
+
+#ifdef SOC_BF0_HCPU     /* gpio1 only work on hcpu */
+    ret = irq_attach(NX_IRQ(LCDC1_IRQn), lcdc1_isr,
+                     (void *)&s_drv_lcd.hlcdc);
+    if (ret < 0)
+      {
+        syslog(LOG_ERR, "ERROR: LCDC1 irq_attach failed: %d\n", ret);
+        return ret;
+      }
+
+    up_enable_irq(NX_IRQ(LCDC1_IRQn));
+#endif /* SOC_BF0_HCPU */
+
+    HAL_LCDC_SetBgColor(&s_drv_lcd.hlcdc, 0, 0, 0);
+    HAL_LCDC_LayerReset(&s_drv_lcd.hlcdc, HAL_LCDC_LAYER_DEFAULT);
+    HAL_LCDC_LayerSetFormat(&s_drv_lcd.hlcdc, HAL_LCDC_LAYER_DEFAULT,
+                            LCDC_PIXEL_FORMAT_RGB565);
+    s_lcd_hw_ready = true;
 
 
 #ifdef CONFIG_LCD_DEV
@@ -971,6 +1157,7 @@ struct lcd_dev_s *board_lcd_getdev(int devno)
     g_lcd->getcontrast  = sf32lb_lcd_getcontrast;
     g_lcd->setcontrast  = sf32lb_lcd_setcontrast;
     g_lcd->getareaalign = sf32lb_lcd_getalignment;
+    g_lcd->ioctl        = sf32lb_lcd_ioctl;
   #if 0
   g_lcd = st7789_lcdinitialize(g_spidev);
   if (!g_lcd)

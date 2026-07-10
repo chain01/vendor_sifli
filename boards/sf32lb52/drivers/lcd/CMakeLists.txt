@@ -28,6 +28,10 @@ if(CONFIG_LCD_USING_CO5300)
   list(APPEND SRCS co5300.c)
 endif()
 
+if(CONFIG_LCD_USING_EPD_SPI)
+  list(APPEND SRCS epd_spi.c)
+endif()
+
 if(CONFIG_LCD_USING_ILI8688E)
   list(APPEND SRCS ili8688e.c)
 endif()
@@ -42,6 +46,10 @@ target_include_directories(drivers PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 
 if(CONFIG_LCD_USING_CO5300)
   target_link_options(drivers PRIVATE -u __lcddriver_co5300)
+endif()
+
+if(CONFIG_LCD_USING_EPD_SPI)
+  target_link_options(drivers PRIVATE -u __lcddriver_epd_spi)
 endif()
 
 if(CONFIG_LCD_USING_ILI8688E)

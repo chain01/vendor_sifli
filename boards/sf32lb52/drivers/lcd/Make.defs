@@ -30,6 +30,10 @@ ifeq ($(CONFIG_LCD_USING_CO5300),y)
   CSRCS += co5300.c
 endif
 
+ifeq ($(CONFIG_LCD_USING_EPD_SPI),y)
+  CSRCS += epd_spi.c
+endif
+
 DEPPATH += --dep-path lcd
 VPATH += :platform/lcd
 

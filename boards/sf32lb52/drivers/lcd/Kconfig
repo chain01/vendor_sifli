@@ -12,6 +12,10 @@ if SIFLI_LCD
         bool
         default n
 
+    config LCD_USING_EPD_SPI
+        bool
+        default n
+
     config BSP_LCDC_USING_SPI_NODCX_1DATA
         def_bool n 
     config BSP_LCDC_USING_SPI_NODCX_2DATA
@@ -81,23 +85,32 @@ if SIFLI_LCD
                     default n
             endif
 
+            config LCD_USING_SF32LB52_EPD
+                bool "528x792 SPI E-Paper Display"
+                select LCD_USING_EPD_SPI
+                select BSP_LCDC_USING_SPI_DCX_1DATA
+                select BSP_USING_RECT_TYPE_LCD
+
     endchoice
 
     config LCD_HOR_RES_MAX
         int
         default 368 if LCD_USING_ED_LB55BILI8688E
         default 390 if LCD_USING_CO5300
+        default 528 if LCD_USING_SF32LB52_EPD
 
         
     config LCD_VER_RES_MAX
         int
         default 448 if LCD_USING_ED_LB55BILI8688E
         default 450 if LCD_USING_CO5300
+        default 792 if LCD_USING_SF32LB52_EPD
 
 
     config LCD_DPI
         int
         default 315 if LCD_USING_ED_LB55BILI8688E
         default 315 if LCD_USING_CO5300
+        default 160 if LCD_USING_SF32LB52_EPD
 
 endif
