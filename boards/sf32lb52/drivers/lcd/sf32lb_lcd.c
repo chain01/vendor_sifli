@@ -52,6 +52,7 @@
 
 #include "drv_io.h"
 #include "sf32lb_lcd.h"
+#include "sf32lb_lcd_ioctl.h"
 
 /* Force linker to pull in LCD driver objects from static library.
  * LCD_DRIVER_EXPORT places descriptors in the LcdDriverDescTab section,
@@ -639,13 +640,13 @@ static int sf32lb_lcd_ioctl(FAR struct lcd_dev_s *dev, int cmd,
                             unsigned long arg)
 {
   FAR struct sf32lb_lcd_dev_s *priv = (FAR struct sf32lb_lcd_dev_s *)dev;
-  FAR const struct lcddev_area_s *area;
+  FAR const struct sf32lb_lcd_async_area_s *area;
   size_t row_bytes;
 
   switch (cmd)
     {
-      case LCDDEVIO_PUTAREA_ASYNC:
-        area = (FAR const struct lcddev_area_s *)(uintptr_t)arg;
+      case SF32LB_LCDIOC_PUTAREA_ASYNC:
+        area = (FAR const struct sf32lb_lcd_async_area_s *)(uintptr_t)arg;
         if (area == NULL || priv->bpp != 16 || !s_lcd_hw_ready)
           {
             return -EINVAL;
@@ -660,9 +661,9 @@ static int sf32lb_lcd_ioctl(FAR struct lcd_dev_s *dev, int cmd,
         return sf32lb_lcd_start_xfer(priv, area->data,
                                      area->col_start, area->row_start,
                                      area->col_end, area->row_end,
-                                     area->flags);
+                                     0);
 
-      case LCDDEVIO_WAITAREA:
+      case SF32LB_LCDIOC_WAITAREA:
         return sf32lb_lcd_wait_xfer(priv);
 
       default:
