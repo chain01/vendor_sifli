@@ -19,7 +19,25 @@
 # ##############################################################################
 
 set(SRCS sifli_ap.c sifli_gpio.c sf32lb52_buttons.c bsp_init.c bsp_lcd_tp.c bsp_pinmux.c bsp_power.c
-         sf32lb52_lvgl.c)
+         sf32lb52_lvgl.c sf32lb52_dmacopy.c)
+
+set(LVGL_BENCHMARK_ASSET_SOURCE_DIR
+    ${NUTTX_DIR}/../apps/graphics/lvgl/lvgl/demos/benchmark/assets)
+set(LVGL_BENCHMARK_ASSET_STAGE_DIR
+    ${CMAKE_CURRENT_BINARY_DIR}/benchmark_assets/etc/lvgl/demos/benchmark/assets)
+set(LVGL_BENCHMARK_ROMFS_FILES)
+
+file(MAKE_DIRECTORY ${LVGL_BENCHMARK_ASSET_STAGE_DIR})
+foreach(asset bin_demo.bin bin_demo_I8.bin bin_demo_A8.bin)
+  if(NOT EXISTS ${LVGL_BENCHMARK_ASSET_SOURCE_DIR}/${asset})
+    message(FATAL_ERROR "Missing LVGL benchmark asset: ${asset}")
+  endif()
+
+  configure_file(${LVGL_BENCHMARK_ASSET_SOURCE_DIR}/${asset}
+                 ${LVGL_BENCHMARK_ASSET_STAGE_DIR}/${asset} COPYONLY)
+  list(APPEND LVGL_BENCHMARK_ROMFS_FILES
+       ${LVGL_BENCHMARK_ASSET_STAGE_DIR}/${asset})
+endforeach()
 
 nuttx_add_romfs(
   NAME
@@ -32,8 +50,9 @@ nuttx_add_romfs(
   RCRAWS
   etc/group
   etc/1.txt
+  ${LVGL_BENCHMARK_ROMFS_FILES}
   PATH
-  ${CMAKE_CURRENT_LIST_DIR}/etc)
+  ${CMAKE_CURRENT_BINARY_DIR}/etc)
 
 target_link_libraries(board PRIVATE romfs_etc)
 
@@ -66,3 +85,48 @@ if(CONFIG_CRYPTO)
     SRCS
     md5_test.c)
 endif()
+
+if(CONFIG_LV_USE_DRAW_SIFLI_EPIC)
+  nuttx_add_application(
+    NAME
+    epicctl
+    STACKSIZE
+    4096
+    PRIORITY
+    100
+    SRCS
+    sf32lb52_epic_cmd.c
+    INCLUDE_DIRECTORIES
+    ${NUTTX_CHIP_ABS_DIR}/include
+    ${NUTTX_APPS_DIR}/graphics/lvgl
+    ${NUTTX_APPS_DIR}/graphics/lvgl/lvgl)
+endif()
+
+nuttx_add_application(
+  NAME
+  lcdstat
+  STACKSIZE
+  2048
+  PRIORITY
+  100
+  SRCS
+  lcdstat.c)
+
+nuttx_add_application(
+  NAME
+  dmacopyctl
+  STACKSIZE
+  3072
+  PRIORITY
+  100
+  SRCS
+  sf32lb52_dmacopy_cmd.c
+  INCLUDE_DIRECTORIES
+  ${NUTTX_CHIP_ABS_DIR}/include
+  ${NUTTX_CHIP_ABS_DIR}/../drivers/Include
+  ${NUTTX_CHIP_ABS_DIR}/../drivers/cmsis/Include
+  ${NUTTX_CHIP_ABS_DIR}/../drivers/cmsis/sf32lb52x
+  ${NUTTX_CHIP_ABS_DIR}/../external/CMSIS/Include)
+
+target_compile_definitions(apps_dmacopyctl PRIVATE
+  SOC_BF0_HCPU SF32LB52X USE_HAL_DRIVER HAL_TICK_PER_SECOND=1000)

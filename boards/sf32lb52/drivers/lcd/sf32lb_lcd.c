@@ -36,6 +36,7 @@
 
 #include <nuttx/arch.h>
 #include <nuttx/board.h>
+#include <nuttx/clock.h>
 #include <nuttx/irq.h>
 #include <nuttx/kmalloc.h>
 #include <nuttx/spi/spi.h>
@@ -92,10 +93,19 @@ struct sf32lb_lcd_dev_s
 
     FAR sem_t init_sem;
     FAR sem_t draw_sem;
+    FAR sem_t line_sem;
 
     volatile bool draw_busy;
+    volatile bool line_busy;
     volatile int draw_result;
+    volatile int32_t draw_valid_y1;
+    uint16_t draw_x0;
+    uint16_t draw_y0;
+    uint16_t draw_x1;
+    uint16_t draw_y1;
     uint32_t draw_timeout_count;
+    clock_t draw_start_tick;
+    struct sf32lb_lcd_stats_s stats;
 
     int power;
     uint8_t bpp;
@@ -126,6 +136,26 @@ static void sf32lb_lcd_ensure_display_on(FAR struct sf32lb_lcd_dev_s *dev)
     {
       dev->p_drv_ops->p_ops->DisplayOn(&dev->hlcdc);
       dev->power = CONFIG_LCD_MAXPOWER;
+    }
+}
+
+static void sf32lb_lcd_drain_sem(FAR sem_t *sem)
+{
+  while (sem_trywait(sem) == 0)
+    {
+    }
+}
+
+static void sf32lb_lcd_stats_add_duration(FAR uint32_t *total,
+                                          FAR uint32_t *maximum,
+                                          clock_t start)
+{
+  uint32_t elapsed = (uint32_t)(clock_systime_ticks() - start);
+
+  *total += elapsed;
+  if (elapsed > *maximum)
+    {
+      *maximum = elapsed;
     }
 }
 
@@ -234,6 +264,7 @@ static void sf32lb_lcd_setarea(FAR struct sf32lb_lcd_dev_s *dev,
 
     }
 }
+
 static void SendLayerDataCpltCbk(LCDC_HandleTypeDef *lcdc)
 {
    if (lcdc->XferCpltCallback != NULL)
@@ -241,7 +272,14 @@ static void SendLayerDataCpltCbk(LCDC_HandleTypeDef *lcdc)
        lcdc->XferCpltCallback = NULL;
        lcdc->XferErrorCallback = NULL;
        struct sf32lb_lcd_dev_s *p_drvlcd = container_of(lcdc, struct sf32lb_lcd_dev_s, hlcdc);
+       p_drvlcd->draw_valid_y1 = p_drvlcd->draw_y1;
+       p_drvlcd->line_busy = false;
        p_drvlcd->draw_result = OK;
+       p_drvlcd->stats.complete_count++;
+       sf32lb_lcd_stats_add_duration(&p_drvlcd->stats.xfer_ticks_total,
+                                     &p_drvlcd->stats.xfer_ticks_max,
+                                     p_drvlcd->draw_start_tick);
+       sem_post(&p_drvlcd->line_sem);
        sem_post(&p_drvlcd->draw_sem);
    }
 }
@@ -253,8 +291,40 @@ static void SendLayerDataErrCbk(LCDC_HandleTypeDef *lcdc)
 
     lcdc->XferCpltCallback = NULL;
     lcdc->XferErrorCallback = NULL;
+    p_drvlcd->draw_valid_y1 = p_drvlcd->draw_y1;
+    p_drvlcd->line_busy = false;
     p_drvlcd->draw_result = -EIO;
+    p_drvlcd->stats.error_count++;
+    sf32lb_lcd_stats_add_duration(&p_drvlcd->stats.xfer_ticks_total,
+                                  &p_drvlcd->stats.xfer_ticks_max,
+                                  p_drvlcd->draw_start_tick);
+    sem_post(&p_drvlcd->line_sem);
     sem_post(&p_drvlcd->draw_sem);
+}
+
+void HAL_LCDC_SendLineCpltCbk(LCDC_HandleTypeDef *lcdc, uint32_t line)
+{
+  struct sf32lb_lcd_dev_s *dev =
+    container_of(lcdc, struct sf32lb_lcd_dev_s, hlcdc);
+  int32_t valid_y;
+
+  if (!dev->draw_busy || !dev->line_busy)
+    {
+      return;
+    }
+
+  valid_y = (int32_t)dev->draw_y0 + (int32_t)line;
+  if (valid_y > dev->draw_y1)
+    {
+      valid_y = dev->draw_y1;
+    }
+
+  if (valid_y > dev->draw_valid_y1)
+    {
+      dev->draw_valid_y1 = valid_y;
+      dev->stats.line_irq_count++;
+      sem_post(&dev->line_sem);
+    }
 }
 
 static int sf32lb_lcd_wait_xfer(FAR struct sf32lb_lcd_dev_s *dev)
@@ -316,12 +386,16 @@ static int sf32lb_lcd_wait_xfer(FAR struct sf32lb_lcd_dev_s *dev)
           dev->hlcdc.XferCpltCallback = NULL;
           dev->hlcdc.XferErrorCallback = NULL;
           dev->draw_result = -EIO;
+          dev->draw_valid_y1 = dev->draw_y1;
+          dev->line_busy = false;
           dev->draw_busy = false;
+          sem_post(&dev->line_sem);
           return -EIO;
         }
 
       if (dev->draw_timeout_count++ == 0)
         {
+          dev->stats.timeout_count++;
           printf("sf32lb_lcd: xfer timeout state=%u status=%08lx irq=%08lx "
                  "cnt=%lu/%lu/%lu\n",
                  dev->hlcdc.State,
@@ -336,19 +410,106 @@ static int sf32lb_lcd_wait_xfer(FAR struct sf32lb_lcd_dev_s *dev)
     }
 
   ret = dev->draw_result;
+  dev->draw_valid_y1 = dev->draw_y1;
+  dev->line_busy = false;
   dev->draw_busy = false;
+  sem_post(&dev->line_sem);
+
+  if (ret == OK)
+    {
+      sf32lb_lcd_ensure_display_on(dev);
+    }
+
   return ret;
+}
+
+static bool sf32lb_lcd_area_intersects(fb_coord_t row_start,
+                                       fb_coord_t row_end,
+                                       fb_coord_t col_start,
+                                       fb_coord_t col_end,
+                                       uint16_t x0, uint16_t y0,
+                                       uint16_t x1, uint16_t y1)
+{
+  return row_start <= y1 && row_end >= y0 &&
+         col_start <= x1 && col_end >= x0;
+}
+
+static int sf32lb_lcd_wait_writeable(FAR struct sf32lb_lcd_dev_s *dev,
+                                     fb_coord_t row_start,
+                                     fb_coord_t row_end,
+                                     fb_coord_t col_start,
+                                     fb_coord_t col_end)
+{
+  struct timespec ts;
+  int32_t target_y;
+  clock_t start = clock_systime_ticks();
+  int ret;
+
+  if (!dev->draw_busy ||
+      !sf32lb_lcd_area_intersects(row_start, row_end, col_start, col_end,
+                                  dev->draw_x0, dev->draw_y0,
+                                  dev->draw_x1, dev->draw_y1))
+    {
+      dev->stats.waitwrite_count++;
+      sf32lb_lcd_stats_add_duration(&dev->stats.waitwrite_ticks_total,
+                                    &dev->stats.waitwrite_ticks_max, start);
+      return OK;
+    }
+
+  target_y = row_end < dev->draw_y1 ? row_end : dev->draw_y1;
+  while (dev->draw_busy && dev->line_busy && dev->draw_valid_y1 < target_y)
+    {
+      clock_gettime(CLOCK_REALTIME, &ts);
+      ts.tv_nsec += 200 * 1000 * 1000;
+      if (ts.tv_nsec >= 1000000000L)
+        {
+          ts.tv_sec++;
+          ts.tv_nsec -= 1000000000L;
+        }
+
+      do
+        {
+          ret = sem_timedwait(&dev->line_sem, &ts);
+        }
+      while (ret < 0 && errno == EINTR);
+
+      if (ret < 0)
+        {
+          if (errno == ETIMEDOUT)
+            {
+              dev->stats.timeout_count++;
+              dev->stats.waitwrite_count++;
+              sf32lb_lcd_stats_add_duration(&dev->stats.waitwrite_ticks_total,
+                                            &dev->stats.waitwrite_ticks_max,
+                                            start);
+              return -ETIMEDOUT;
+            }
+
+          dev->stats.waitwrite_count++;
+          sf32lb_lcd_stats_add_duration(&dev->stats.waitwrite_ticks_total,
+                                        &dev->stats.waitwrite_ticks_max,
+                                        start);
+          return -errno;
+        }
+    }
+
+  dev->stats.waitwrite_count++;
+  sf32lb_lcd_stats_add_duration(&dev->stats.waitwrite_ticks_total,
+                                &dev->stats.waitwrite_ticks_max, start);
+  return OK;
 }
 
 static int sf32lb_lcd_start_xfer(FAR struct sf32lb_lcd_dev_s *dev,
                                  FAR const uint8_t *buffer,
                                  uint16_t x0, uint16_t y0,
                                  uint16_t x1, uint16_t y1,
+                                 fb_coord_t stride,
                                  uint8_t area_flags)
 {
   irqstate_t flags;
   size_t pixels;
   size_t xfer_bytes;
+  size_t rows;
 
   if (dev == NULL || dev->p_drv_ops == NULL ||
       dev->p_drv_ops->p_ops == NULL ||
@@ -365,19 +526,51 @@ static int sf32lb_lcd_start_xfer(FAR struct sf32lb_lcd_dev_s *dev,
     }
 
   dev->draw_busy = true;
+  dev->line_busy = true;
   dev->draw_result = -EINPROGRESS;
+  dev->draw_valid_y1 = (int32_t)y0 - 1;
+  dev->draw_x0 = x0;
+  dev->draw_y0 = y0;
+  dev->draw_x1 = x1;
+  dev->draw_y1 = y1;
   dev->draw_timeout_count = 0;
+  dev->draw_start_tick = clock_systime_ticks();
+  dev->stats.submit_count++;
+  dev->stats.transfer_pixels += (uint32_t)(x1 - x0 + 1) *
+                                (uint32_t)(y1 - y0 + 1);
+  dev->stats.last_row_start = y0;
+  dev->stats.last_row_end = y1;
+  dev->stats.last_col_start = x0;
+  dev->stats.last_col_end = x1;
   up_irq_restore(flags);
 
-  while (sem_trywait(&dev->draw_sem) == 0)
-    {
-    }
+  sf32lb_lcd_drain_sem(&dev->draw_sem);
+  sf32lb_lcd_drain_sem(&dev->line_sem);
 
   pixels = (size_t)(x1 - x0 + 1) * (size_t)(y1 - y0 + 1);
   xfer_bytes = pixels * ((size_t)dev->bpp >> 3);
+  rows = (size_t)(y1 - y0 + 1);
   if (buffer != NULL && xfer_bytes > 0)
     {
-      up_clean_dcache((uintptr_t)buffer, (uintptr_t)buffer + xfer_bytes);
+      up_clean_dcache((uintptr_t)buffer,
+                      (uintptr_t)buffer + rows * (size_t)stride);
+    }
+
+  /* Publish the physical source stride for panel drivers that support the
+   * LCDC extended layer setter.  The pointer passed below is already the
+   * pixel at (x0,y0), so LCDC only needs the number of pixels to the next
+   * source row. */
+  if (dev->bpp == 16 && stride >= (fb_coord_t)(x1 - x0 + 1) * 2 &&
+      stride / 2 <= UINT16_MAX)
+    {
+      uint16_t width = (uint16_t)(x1 - x0 + 1);
+      dev->hlcdc.Layer[HAL_LCDC_LAYER_DEFAULT].total_width =
+        stride / 2 == width ? INVALID_TOTAL_WIDTH : stride / 2;
+    }
+  else
+    {
+      dev->hlcdc.Layer[HAL_LCDC_LAYER_DEFAULT].total_width =
+        INVALID_TOTAL_WIDTH;
     }
 
   sf32lb_lcd_setarea(dev, x0, y0, x1, y1);
@@ -391,6 +584,7 @@ static int sf32lb_lcd_start_xfer(FAR struct sf32lb_lcd_dev_s *dev,
   (void)area_flags;
   dev->hlcdc.XferCpltCallback = SendLayerDataCpltCbk;
   dev->hlcdc.XferErrorCallback = SendLayerDataErrCbk;
+  dev->hlcdc.irq_lines = 10;
   dev->hlcdc.debug_cnt0++;
   dev->p_drv_ops->p_ops->WriteMultiplePixels(&dev->hlcdc, buffer,
                                               x0, y0, x1, y1);
@@ -428,7 +622,8 @@ static void sf32lb_lcd_wrram(FAR struct sf32lb_lcd_dev_s *dev, FAR const uint8_t
        DEBUGASSERT((new_y1 - new_y0 + 1) <= dev->p_drv_ops->lcd_vertical_res);
 
         if (sf32lb_lcd_start_xfer(dev, buffer, new_x0, new_y0,
-                new_x1, new_y1, 0) == OK)
+                new_x1, new_y1,
+                (new_x1 - new_x0 + 1) * (dev->bpp >> 3), 0) == OK)
           {
             while (sf32lb_lcd_wait_xfer(dev) == -ETIMEDOUT)
               {
@@ -647,24 +842,71 @@ static int sf32lb_lcd_ioctl(FAR struct lcd_dev_s *dev, int cmd,
     {
       case SF32LB_LCDIOC_PUTAREA_ASYNC:
         area = (FAR const struct sf32lb_lcd_async_area_s *)(uintptr_t)arg;
-        if (area == NULL || priv->bpp != 16 || !s_lcd_hw_ready)
+        if (area == NULL || priv->bpp != 16 || !s_lcd_hw_ready ||
+            area->data == NULL || area->row_start > area->row_end ||
+            area->col_start > area->col_end)
           {
             return -EINVAL;
           }
 
         row_bytes = (size_t)(area->col_end - area->col_start + 1) * 2;
-        if ((size_t)area->stride != row_bytes)
+        if ((size_t)area->stride < row_bytes)
           {
-            return -ENOTSUP;
+            return -EINVAL;
           }
 
-        return sf32lb_lcd_start_xfer(priv, area->data,
-                                     area->col_start, area->row_start,
-                                     area->col_end, area->row_end,
-                                     0);
+        return sf32lb_lcd_start_xfer(
+          priv,
+          area->data + (size_t)area->row_start * area->stride +
+          (size_t)area->col_start * 2,
+          area->col_start, area->row_start,
+          area->col_end, area->row_end,
+          area->stride, 0);
 
       case SF32LB_LCDIOC_WAITAREA:
-        return sf32lb_lcd_wait_xfer(priv);
+        {
+          clock_t start = clock_systime_ticks();
+          int ret = sf32lb_lcd_wait_xfer(priv);
+
+          priv->stats.waitarea_count++;
+          sf32lb_lcd_stats_add_duration(&priv->stats.waitarea_ticks_total,
+                                        &priv->stats.waitarea_ticks_max,
+                                        start);
+          return ret;
+        }
+
+      case SF32LB_LCDIOC_WAITWRITE:
+        area = (FAR const struct sf32lb_lcd_async_area_s *)(uintptr_t)arg;
+        if (area == NULL || area->row_start > area->row_end ||
+            area->col_start > area->col_end)
+          {
+            return -EINVAL;
+          }
+
+        return sf32lb_lcd_wait_writeable(priv,
+                                         area->row_start, area->row_end,
+                                         area->col_start, area->col_end);
+
+      case SF32LB_LCDIOC_GETSTATS:
+        if (arg == 0)
+          {
+            return -EINVAL;
+          }
+        else
+          {
+            irqstate_t flags = up_irq_save();
+            *(FAR struct sf32lb_lcd_stats_s *)(uintptr_t)arg = priv->stats;
+            up_irq_restore(flags);
+            return OK;
+          }
+
+      case SF32LB_LCDIOC_RESETSTATS:
+        {
+          irqstate_t flags = up_irq_save();
+          memset(&priv->stats, 0, sizeof(priv->stats));
+          up_irq_restore(flags);
+          return OK;
+        }
 
       default:
         return -ENOTTY;
@@ -1116,6 +1358,7 @@ int board_lcd_initialize(void)
 
     sem_init(&(s_drv_lcd.init_sem), 0, 0);
     sem_init(&(s_drv_lcd.draw_sem), 0, 0);
+    sem_init(&(s_drv_lcd.line_sem), 0, 0);
 
     /* Keep bringup non-blocking; init/register devices in a worker task. */
 
@@ -1187,8 +1430,9 @@ struct lcd_dev_s *board_lcd_getdev(int devno)
 void board_lcd_uninitialize(void)
 {
     lcdinfo("board_lcd_uninitialize\n");
+    sf32lb_lcd_wait_xfer(&s_drv_lcd);
     BSP_LCD_PowerDown();
     sem_destroy(&(s_drv_lcd.draw_sem));
+    sem_destroy(&(s_drv_lcd.line_sem));
 
 }
-

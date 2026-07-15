@@ -20,7 +20,7 @@
 
 set(SRCS sifli_start.c sifli_irq.c sifli_uart.c sifli_lowput.c
          sifli_oneshot.c sifli_allocateheap.c sifli_gpio.c sifli_i2c.c
-         sifli_spi.c)
+         sifli_spi.c sf32lb52_epic.c)
 
 if(CONFIG_ADC)
     list(APPEND SRCS sf32lb_adc.c)

@@ -414,7 +414,24 @@ static void LCD_WriteMultiplePixels(LCDC_HandleTypeDef *hlcdc, const uint8_t *RG
 {
     HAL_StatusTypeDef status;
 
-    HAL_LCDC_LayerSetData(hlcdc, HAL_LCDC_LAYER_DEFAULT, (uint8_t *)RGBCode, Xpos0, Ypos0, Xpos1, Ypos1);
+    /* The LVGL shadow framebuffer may have a wider physical stride than the
+     * dirty rectangle.  sf32lb_lcd_start_xfer publishes that stride in the
+     * layer config; use the HAL extended setter so LCDC walks each source row
+     * without a CPU tight-copy staging buffer. */
+    if (hlcdc->Layer[HAL_LCDC_LAYER_DEFAULT].total_width !=
+        INVALID_TOTAL_WIDTH)
+    {
+        HAL_LCDC_LayerSetDataExt(hlcdc, HAL_LCDC_LAYER_DEFAULT,
+                                 (uint8_t *)RGBCode,
+                                 Xpos0, Ypos0, Xpos1, Ypos1,
+                                 hlcdc->Layer[HAL_LCDC_LAYER_DEFAULT].total_width);
+    }
+    else
+    {
+        HAL_LCDC_LayerSetData(hlcdc, HAL_LCDC_LAYER_DEFAULT,
+                              (uint8_t *)RGBCode,
+                              Xpos0, Ypos0, Xpos1, Ypos1);
+    }
 
     status = HAL_LCDC_SendLayerData2Reg_IT(hlcdc,
              ((0x32 << 24) | (REG_WRITE_RAM << 8)), 4);
