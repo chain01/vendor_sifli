@@ -2,11 +2,10 @@
 
 - 日期：2026-10-26
 - 阶段：M1D（异常与边界、依赖核对、压力与恢复）
-- 镜像：`evidence/hw-batch-a-20261026/nuttx-m1d-batch-a.bin`
-  SHA-256 `684e624c487b42efb524444b1e3e39835a2fcbfa60d4d12a6dbfee35b693fcbb`
-  （第三轮 R1 修复后的构建；**本文件里所有板上数据都绑定到这个 hash**。
-  更早的 `hw-m1d-20261026/nuttx-m1d-final.bin` = `25d6732c…` 是第二轮修复后、
-  R1 尚未修完的候选，其数据只作为该候选的记录保留。）
+- 镜像：`evidence/hw-batch-a-20261026/nuttx-batch-a.bin`
+  SHA-256 `eadd1446387a52ee9cd2183154ba56f723e2b2a8ea08798250ca855502da5aee`
+  （第三轮 R1 修复后、从已提交树构建；**本文件本轮的板上数据都绑定到这个 hash**）
+- 源码：`vendor/sifli 117fd8ff`、`nuttx b4422404`、`apps 17304318`
 - 结论：**部分完成**。R1 已闭环，H-01/H-02 达标（60 次上电全部带完整命令矩阵），
   H-08 有含 IRQ 栈的数据，H-09 部分完成；H-06/H-07 仍未完成。
 
@@ -45,7 +44,7 @@
 `RTS=高` 断电（实测串口完全无输出）、`RTS=低` 上电。因此本项目的
 "RTS 复位"实际上是**断电复位**，比温复位更强。
 
-最终一轮（批次 A，镜像 `684e624c…`，见文件头）把两个项目合成一次运行：
+最终一轮（批次 A，镜像 `eadd1446…`，见文件头）把两个项目合成一次运行：
 
 | 项目 | 结果 |
 | --- | --- |
@@ -62,6 +61,11 @@
   未解决），所以矩阵的通过条件不能用来掩盖 RX 问题；H-06 由批次 B/C 单独判。
 - 50 次那组的断电间隔只取 0.5 s，比 H-02 的 1.5 s 短，因此两组分开报数，
   不相加成一个"60 次冷启动"。
+
+回归口径：这一轮在**提交后从干净树**重建（`environment.txt` 里 git status 为空、
+HEAD 为 `117fd8ff`），镜像比提交前的构建只差 `lib_utsname.c` 嵌的
+`Oct 26 2026 18:44:34 → 22:49:57` 这 5 个字节，代码完全一致，
+对照见 `binary-diff-vs-precommit.txt`。
 
 历史记录（镜像 `25d6732c…`，R1 未修完的候选）：`h01-50-resets.log` 50/50、
 `h02-10-cold-boots.log` 10/10，只有 `echo rN` 单命令回环。该批数据仍有效但
@@ -110,9 +114,9 @@ cmake 命令构建的，不可复现）。三者各自独立构建目录与证�
 
 | 目标 | 配置 | 关键开关 | 镜像 hash | warning |
 | --- | --- | --- | --- | --- |
-| `sf32` | `configs/nsh` | 无诊断/无故障注入 | `684e624c…` | 0 |
-| `sf32-diag` | `configs/nsh-diag` | `SF32_EARLY_DEBUG=y` | `26f43950…` | 0 |
-| `sf32-fault` | `configs/faulttest` | `SF32LB57GY_FAULT_TEST=y` | `d1afdac0…` | 0 |
+| `sf32` | `configs/nsh` | 无诊断/无故障注入 | `eadd1446…` | 0 |
+| `sf32-diag` | `configs/nsh-diag` | `SF32_EARLY_DEBUG=y` | `96d0c86b…` | 0 |
+| `sf32-fault` | `configs/faulttest` | `SF32LB57GY_FAULT_TEST=y` | `5206061c…` | 0 |
 
 默认镜像里 `# CONFIG_SF32_EARLY_DEBUG is not set` 且
 `# CONFIG_SF32LB57GY_FAULT_TEST is not set`，即交付镜像不含探针和崩溃命令。
