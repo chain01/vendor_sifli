@@ -110,20 +110,25 @@ int sf32_pinmux_console_init(void)
 
   /* Verify instead of assuming: a pad that does not take the write means the
    * console will be dead or noisy later, which is much harder to diagnose
-   * than an explicit error here.
+   * than an explicit error here.  Compare only the fields this layer owns;
+   * the helper deliberately preserves the reserved bits above them.
    */
 
-  if (got18 != expect18)
+  if ((got18 & SF32_PINMUX_FIELD_MASK) !=
+      (expect18 & SF32_PINMUX_FIELD_MASK))
     {
       _err("ERROR: PA18 pad readback 0x%08lx, expected 0x%08lx\n",
-           (unsigned long)got18, (unsigned long)expect18);
+           (unsigned long)(got18 & SF32_PINMUX_FIELD_MASK),
+           (unsigned long)expect18);
       ret = -EIO;
     }
 
-  if (got19 != expect19)
+  if ((got19 & SF32_PINMUX_FIELD_MASK) !=
+      (expect19 & SF32_PINMUX_FIELD_MASK))
     {
       _err("ERROR: PA19 pad readback 0x%08lx, expected 0x%08lx\n",
-           (unsigned long)got19, (unsigned long)expect19);
+           (unsigned long)(got19 & SF32_PINMUX_FIELD_MASK),
+           (unsigned long)expect19);
       ret = -EIO;
     }
 

@@ -593,55 +593,93 @@ static int sf32_interrupt(int irq, void *context, void *arg)
  *
  ****************************************************************************/
 
-#ifdef USE_EARLYSERIALINIT
-void arm_earlyserialinit(void)
+/****************************************************************************
+ * Name: sf32_console_init
+ *
+ * Description:
+ *   The one and only console initialization chain:
+ *
+ *     1. device pointer identity  (nothing is dereferenced before this)
+ *     2. driver state fields      (base/clock must be the compile-time ones)
+ *     3. console pinmux           (PA18/PA19, read-back verified)
+ *     4. USART line setup         (framing + BRR + enable)
+ *
+ *   Every caller - the early boot hook and the later registration path -
+ *   runs this whole chain.  A retry must never start in the middle: the
+ *   review caught a bare sf32_setup() retry that skipped checks 1-3 and could
+ *   register a console whose state was known to be bad (R1 follow-up).
+ *
+ *   Idempotent: pinmux and setup both tolerate being called again.
+ *
+ * Returned Value:
+ *   Zero (OK) only when the complete chain succeeded, otherwise a negative
+ *   errno.  g_usart1_early_ok mirrors the result.
+ *
+ ****************************************************************************/
+
+static int sf32_console_init(void)
 {
   struct sf32_usart_s *priv;
   int ret;
 
-  /* Called from __start() *after* .bss/.data are initialised, so the driver
-   * state is valid here.
-   *
-   * Check the pointer *identity* first: a stale/non-NULL pointer must not be
-   * dereferenced, otherwise the diagnostic itself faults (review issue R1
-   * follow-up).  Only after the address is known to be ours do we look at the
-   * fields.  arm_lowputs() only needs the UART registers, so it can report the
-   * problem even then.
-   */
-
   g_usart1_early_ok = false;
+
+  /* Check the pointer *identity* first: a stale/non-NULL pointer must not be
+   * dereferenced, otherwise the diagnostic itself faults.
+   */
 
   if (CONSOLE_DEV.priv != SF32_USART1)
     {
-      arm_lowputs("\r\nSF32:ERROR early serial bad device pointer\r\n");
-      return;
+      arm_lowputs("\r\nSF32:ERROR console bad device pointer\r\n");
+      return -EINVAL;
     }
 
   priv = (struct sf32_usart_s *)CONSOLE_DEV.priv;
   if (priv->base != SF32LB57_USART1_BASE || priv->clock != BOARD_CONSOLE_CLOCK)
     {
-      arm_lowputs("\r\nSF32:ERROR early serial state not initialised\r\n");
-      return;
+      arm_lowputs("\r\nSF32:ERROR console state not initialised\r\n");
+      return -EINVAL;
     }
 
   /* Take ownership of the two console pads before touching the peripheral:
    * the board must not depend on the bootloader having left them muxed.
    */
 
-  if (sf32_pinmux_console_init() < 0)
+  ret = sf32_pinmux_console_init();
+  if (ret < 0)
     {
       arm_lowputs("\r\nSF32:ERROR console pinmux failed\r\n");
-      return;
+      return ret;
     }
 
   ret = sf32_setup(&CONSOLE_DEV);
   if (ret < 0)
     {
-      arm_lowputs("\r\nSF32:ERROR early USART1 setup failed\r\n");
-      return;
+      arm_lowputs("\r\nSF32:ERROR console USART1 setup failed\r\n");
+      return ret;
     }
 
   g_usart1_early_ok = true;
+  return OK;
+}
+
+/****************************************************************************
+ * Public Functions
+ ****************************************************************************/
+
+/****************************************************************************
+ * Name: arm_earlyserialinit
+ ****************************************************************************/
+
+#ifdef USE_EARLYSERIALINIT
+void arm_earlyserialinit(void)
+{
+  /* Called from __start() after .bss/.data are initialised.  The result is
+   * latched in g_usart1_early_ok; arm_serialinit() decides what to do with a
+   * failure.
+   */
+
+  (void)sf32_console_init();
 }
 #endif
 
@@ -655,17 +693,17 @@ void arm_earlyserialinit(void)
 
 void arm_serialinit(void)
 {
-  /* Retry the port setup once: .data/.bss are definitely valid in this
-   * context, so a failure here is a real hardware/configuration problem.
+  /* A retry, if any, must run the *whole* chain again - pointer identity,
+   * state fields, pinmux and USART setup.  Never call sf32_setup() directly
+   * from here: that was the defect the review found (R1 follow-up).
    */
 
   if (!g_usart1_early_ok)
     {
-      if (sf32_setup(&CONSOLE_DEV) == OK)
+      if (sf32_console_init() == OK)
         {
-          g_usart1_early_ok = true;
-          syslog(LOG_WARNING, "SF32: console setup retried successfully at"
-                              " serial init\n");
+          syslog(LOG_WARNING, "SF32: console init succeeded on retry"
+                              " (full chain re-run)\n");
         }
     }
 

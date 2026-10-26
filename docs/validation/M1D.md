@@ -2,11 +2,13 @@
 
 - 日期：2026-10-26
 - 阶段：M1D（异常与边界、依赖核对、压力与恢复）
-- 镜像：`evidence/hw-m1d-20261026/nuttx-m1d-final.bin`
-  SHA-256 `25d6732cf483e522905e4f4f4e25a515c924d1327a08d02737af65b44fbc9f20`
-  （评审第二轮修复后的最终构建；H-05/H-09 的数据来自稍早的同源代码镜像）
-- 结论：**部分完成**。H-01/H-02 达标，H-08 有含 IRQ 栈的数据，H-09 部分完成；
-  H-06/H-07 仍未完成。
+- 镜像：`evidence/hw-batch-a-20261026/nuttx-m1d-batch-a.bin`
+  SHA-256 `684e624c487b42efb524444b1e3e39835a2fcbfa60d4d12a6dbfee35b693fcbb`
+  （第三轮 R1 修复后的构建；**本文件里所有板上数据都绑定到这个 hash**。
+  更早的 `hw-m1d-20261026/nuttx-m1d-final.bin` = `25d6732c…` 是第二轮修复后、
+  R1 尚未修完的候选，其数据只作为该候选的记录保留。）
+- 结论：**部分完成**。R1 已闭环，H-01/H-02 达标（60 次上电全部带完整命令矩阵），
+  H-08 有含 IRQ 栈的数据，H-09 部分完成；H-06/H-07 仍未完成。
 
 ---
 
@@ -37,35 +39,85 @@
 
 `nsh-diag` 用 `#include "../nsh/defconfig"` + 一行覆盖，避免复制整份配置。
 
-### 1.3 H-01：50 次 RTS 复位
+### 1.3 H-01 / H-02：60 次上电，每次都跑完整命令矩阵
 
 **重要更正**：COM33 的 RTS 接的是 **LDO 的 EN**，不是复位脚。
 `RTS=高` 断电（实测串口完全无输出）、`RTS=低` 上电。因此本项目的
 "RTS 复位"实际上是**断电复位**，比温复位更强。
 
-| 项目 | 结果 |
-| --- | --- |
-| 复位次数 | 50（RTS 高 200 ms） |
-| 进入 `nsh>` | **50/50** |
-| 每次执行唯一命令 `echo rN` | 50/50 返回预期字符串 |
-| 复位到提示符 | 0.28 / 0.29 / 0.30 s（min/median/max） |
-
-证据：`h01-50-resets.log`。
-这同时证明新的 pinmux 代码路径在真实启动里可用（它位于串口初始化之前）。
-
-### 1.3.1 H-02：10 次真断电冷启动
-
-`RTS` 高电平保持 **1.5 s**（等电源轨放电），再释放：
+最终一轮（批次 A，镜像 `684e624c…`，见文件头）把两个项目合成一次运行：
 
 | 项目 | 结果 |
 | --- | --- |
-| 冷启动次数 | 10 |
-| 每次出现 `SFBL`（只有冷启动才打印） | **10/10** |
-| 进入 `nsh>` 并完成 `echo cN` | **10/10** |
-| 上电到提示符 | 0.27 / 0.28 / 0.29 s |
+| H-02 冷启动：断电 **1.5 s** × 10 | **10/10**，每次都有 `SFBL` |
+| H-01 断电复位：断电 **0.5 s** × 50 | **50/50**，每次都有 `SFBL` |
+| 每周期命令矩阵 `uname -a` / `ps` / `free` / `echo <唯一标记>` | **60 × 4/4** |
+| 上电到提示符 | 0.28 / 0.29 / 0.30 s（min/median/max） |
 
-证据：`h02-10-cold-boots.log`。这一项同时补上了 R1 需要的
-"不依赖陈旧 RAM"证据：本轮共 60 次上电（50+10），每次都能进 NSH。
+证据：`evidence/hw-batch-a-20261026/m1d-matrix.log`（逐周期 PASS 行）。
+
+两点说明：
+
+- **命令必须逐字发送**（`--char-delay 0.002`）。1 Mbaud 连发会丢字符（H-06
+  未解决），所以矩阵的通过条件不能用来掩盖 RX 问题；H-06 由批次 B/C 单独判。
+- 50 次那组的断电间隔只取 0.5 s，比 H-02 的 1.5 s 短，因此两组分开报数，
+  不相加成一个"60 次冷启动"。
+
+历史记录（镜像 `25d6732c…`，R1 未修完的候选）：`h01-50-resets.log` 50/50、
+`h02-10-cold-boots.log` 10/10，只有 `echo rN` 单命令回环。该批数据仍有效但
+**不对应最终镜像**，不能用来支撑本轮结论。
+
+### 1.3.1 R1 闭环：完整初始化链的 6 个失败注入
+
+第三轮评审指出 `arm_serialinit()` 用裸 `sf32_setup()` 重试，绕过了指针身份、
+字段和 pinmux 检查。修复方式是把检查链抽成唯一的 `sf32_console_init()`：
+
+```
+指针身份 → base/clock → console pinmux → USART setup
+```
+
+`arm_earlyserialinit()` 和 `arm_serialinit()` 都只调用它；重试就是重跑整条链。
+
+主机侧测试 `scripts/test-serial-init-chain.py` 按大括号匹配**从真实
+`sf32_serial.c` 抽取函数体**生成 C 测试（不是手抄副本），每个场景独立进程：
+
+| 场景 | 期望 | 实测 |
+| --- | --- | --- |
+| normal | 注册 2 个设备、不 panic、pinmux 1 次 | PASS |
+| badptr（非空外来指针） | 不解引用、不注册、panic | PASS |
+| badstate（base/clock 不符） | 不注册、panic | PASS |
+| pinmux-fail（一直失败） | 不注册、panic、pinmux 2 次 | PASS |
+| setup-fail（一直失败） | 不注册、panic | PASS |
+| pinmux-retry（早期失败、重试成功） | 注册 2 个、pinmux **2** 次 | PASS |
+
+**反向对照**（`r1-negative-control.txt`）：把缺陷代码原样（裸 `sf32_setup()`
+重试）喂给同一个测试，4 个场景按评审描述失败——
+
+```
+FAIL  badptr        crashed (exit -11)      ← 坏指针在重试时被解引用
+FAIL  badstate      registered=2 panicked=0 ← 不检查字段就注册
+FAIL  pinmux-fail   registered=2 panicked=0 ← pinmux 失败后仍注册
+FAIL  pinmux-retry  pinmux_calls=1          ← 重试没有重跑 pinmux
+```
+
+也就是说：测试确实能抓住这个缺陷，修复版的全 PASS 才有意义。
+证据：`r1-init-chain.txt`、`r1-negative-control.txt`，脚本本体一并归档。
+
+### 1.3.2 三个配置独立构建
+
+`scripts/build.sh` 增加 `sf32-diag` / `sf32-fault` 两个目标（之前是用临时
+cmake 命令构建的，不可复现）。三者各自独立构建目录与证据目录：
+
+| 目标 | 配置 | 关键开关 | 镜像 hash | warning |
+| --- | --- | --- | --- | --- |
+| `sf32` | `configs/nsh` | 无诊断/无故障注入 | `684e624c…` | 0 |
+| `sf32-diag` | `configs/nsh-diag` | `SF32_EARLY_DEBUG=y` | `26f43950…` | 0 |
+| `sf32-fault` | `configs/faulttest` | `SF32LB57GY_FAULT_TEST=y` | `d1afdac0…` | 0 |
+
+默认镜像里 `# CONFIG_SF32_EARLY_DEBUG is not set` 且
+`# CONFIG_SF32LB57GY_FAULT_TEST is not set`，即交付镜像不含探针和崩溃命令。
+静态检查（`static-check.sh`）在默认镜像上 PASS。
+证据：`evidence/hw-batch-a-20261026/builds.txt`。
 
 ### 1.4 H-08：任务栈水位（`CONFIG_STACK_COLORATION` + `/proc`）
 
@@ -107,7 +159,9 @@ dump_tasks: irq 1076/2048 (52.5%) IDLE 736/4072 hpwork 392/4024 nsh_main 808/404
 
 | 项 | 状态 | 说明 |
 | --- | --- | --- |
-| H-02 断电冷启动 | **PASS** | 10/10 真断电（RTS=LDO EN 断开 1.5 s），均有 `SFBL` + 命令回环 |
+| H-01 断电复位 | **PASS** | 50/50（RTS=LDO EN 断开 0.5 s），每周期 4 条命令全通过 |
+| H-02 断电冷启动 | **PASS** | 10/10（断开 1.5 s），均有 `SFBL` + 4 条命令全通过 |
+| R1 初始化链 | **PASS** | 6 个场景全部符合预期，且有反向对照证明测试能抓住原缺陷 |
 | H-09 受控异常 | **PASS（部分）** | 专用测试镜像可复现 fault、寄存器/双栈/任务表完整、复位与换镜像均可恢复；寄存器 PC 属处理入口，异常帧未单独打印 |
 | H-06 1 MiB 回环 | NOT TESTED | 连续接收丢字节仍未解决（见 M1C 第 5 节），不能只写 NOT TESTED 掩盖失败 |
 | H-07 30 min 长稳 | NOT TESTED | 需要 tick 与命令循环长时间运行 |
@@ -119,8 +173,9 @@ dump_tasks: irq 1076/2048 (52.5%) IDLE 736/4072 hpwork 392/4024 nsh_main 808/404
 ## 3. 下一步顺序
 
 1. ~~H-09 受控异常~~ **已完成（部分）**：见 1.5。
-2. ~~H-02 断电冷启动~~ **已完成**：见 1.3.1（10/10）。
-3. RX：raw/no-echo 对照实验，确认阻塞窗口归属（tty 回显 vs 驱动 RX 关闭）。
-4. H-07 长稳：30 min 周期命令 + `free` 采样。
-5. H-06：在 3 的结论上做 1 MiB 序号/CRC 回环。
-6. 异常帧打印：`arm_hardfault` 未显式打印 CFBP/EXC_RETURN 里的出错 PC/LR。
+2. ~~H-02 断电冷启动~~ **已完成**：见 1.3（10/10）。
+3. ~~R1 完整初始化链~~ **已完成**：见 1.3.1。
+4. RX：raw/no-echo 对照实验，分别统计硬件 ORE、软件 ring 丢弃、应用接收量。
+5. H-07 长稳：30 min 周期命令 + `free` 采样。
+6. H-06：在 4 的结论上做 1 MiB 序号/CRC 回环（双向）+ 故意溢出恢复。
+7. 异常帧打印：`arm_hardfault` 未显式打印 CFBP/EXC_RETURN 里的出错 PC/LR。
