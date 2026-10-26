@@ -1,0 +1,55 @@
+#
+# For a description of the syntax of this configuration file,
+# see the file kconfig-language.txt in the NuttX tools repository.
+#
+# SiFli SF32 (Cortex-M33 HCPU) chip family.
+#
+# This file is sourced through the custom-chip hook
+# (arch/dummy/Kconfig -> CONFIG_ARCH_CHIP_CUSTOM_DIR/Kconfig), therefore it
+# must stay inside "if ARCH_CHIP_CUSTOM".
+#
+# Deliberately contains no RT-Thread/SDK symbols.  The vendor SDK HAL is not
+# part of this port; only explicitly listed transitional modules may be
+# bridged, and they are registered in docs/dependency-ledger.md.
+#
+
+if ARCH_CHIP_CUSTOM
+
+comment "SiFli SF32 configuration options"
+
+choice
+	prompt "SiFli SF32 chip selection"
+	default ARCH_CHIP_SF32LB57
+
+config ARCH_CHIP_SF32LB57
+	bool "SF32LB57 family (Cortex-M33 HCPU)"
+	select ARCH_CORTEXM33
+	select ARCH_HAVE_FPU
+	select ARCH_HAVE_MPU
+	select ARM_HAVE_MPU_UNIFIED
+	---help---
+		SiFli SF32LB57 single-die SoC.  This first port targets the HCPU
+		only (single core, flat build) and uses the NuttX ARMv8-M
+		Cortex-M33 implementation.
+
+endchoice
+
+choice
+	prompt "SF32LB57 device variant"
+	default ARCH_CHIP_SF32LB57GY
+	depends on ARCH_CHIP_SF32LB57
+
+config ARCH_CHIP_SF32LB57GY
+	bool "SF32LB57GY (SF32LB57GYD7N6)"
+	---help---
+		Variant used by the COM33 SF32LB57GY LCD board.  The part number
+		comes from the board project rtconfig.h (SOC_SF32LB57GYD7N6); the
+		package marking on the physical part has not been checked yet.
+
+endchoice
+
+# NOTE: NR_IRQS / NVIC_IRQ_FIRST / the 3 implemented priority bits are defined
+# in include/irq.h (single source of truth, with the SDK register.h citation).
+# They are deliberately not duplicated as Kconfig symbols.
+
+endif # ARCH_CHIP_CUSTOM

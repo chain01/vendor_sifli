@@ -1,0 +1,143 @@
+# SF32LB57GY LCD 过渡依赖清单（dependency ledger）
+
+本文件登记 SF32 NuttX 移植中**所有**来自厂商 SDK 的依赖：源码、头文件、寄存器定义、
+预编译库、宏/内联、以及被明确排除的模块。目标是让“是否还在依赖 HAL”这个问题
+可以只靠源码列表 + 编译单元 + 符号表回答，而不靠印象。
+
+更新规则：任何新增的 SDK 依赖必须先在这里登记（来源文件、用途、阶段、进入镜像的对象、
+隐藏全局状态、替换条件），再出现在 CMake 源列表里。
+
+---
+
+## 1. 当前结论（M1A）
+
+**镜像内 SDK 依赖：0 个目标文件、0 个预编译库、0 个 HAL 符号。**
+
+| 检查项 | 结果 | 证据 |
+| --- | --- | --- |
+| `vendor/sifli` 下参与编译的源文件 | 6 个，全部是本仓库新增/板级的显式文件 | `compile_commands.json` |
+| HAL 目录 glob（`drivers/hal/*.c`） | 无 | `chips/sf32/CMakeLists.txt` |
+| `USE_HAL_DRIVER` 全局宏 | 未定义 | 编译命令行只有 `-DSF32LB57_HCPU=1` |
+| SDK include 路径注入 | 无（仅有 chip 目录与 NuttX 头） | 编译命令行 |
+| RT-Thread 符号（`rt_*`） | 无 | `nm nuttx` + `static-check.sh` |
+| `HAL_Init` / `HAL_RCC_ClockConfig` / `HAL_GPIO_Init` / `SystemPowerOnModeInit` | 无 | `static-check.sh` 第 5 节 |
+| 预编译静态库 | 无 | `boards/sf32lb57gy_lcd/CMakeLists.txt` 不再收集 `libs/` |
+| 未定义符号 | 0 | `nm -u` |
+
+编译进镜像的 6 个源文件：
+
+```
+chips/sf32/sf32_start.c
+chips/sf32/sf32_irq.c
+chips/sf32/sf32_allocateheap.c
+chips/sf32/sf32_lowputc.c
+boards/sf32lb57gy_lcd/src/sf32lb57gy_boardcheck.c
+boards/sf32lb57gy_lcd/src/sf32lb57gy_bringup.c
+```
+
+> 旧 `chips/sf32lb52` 与 `boards/sf32lb52/*` 未参与本次构建，也未修改。
+> 它们用到 HAL glob、`HAL_Init()` 和 RT-Thread 风格的 Kconfig，
+> 是**反面参考**，不是本移植的依赖。
+
+---
+
+## 2. 被复用的“源码事实”（不是目标文件）
+
+下表的内容是**抄写进本仓库头文件的常量**，不引入 SDK 编译单元、不引入 SDK 头文件。
+它们来自 Apache-2.0 许可的固定快照
+`references/SiFli-SDK`（commit `d0a932f8b6c26b69b669b8a4a2be1e13eace69b7`）。
+
+| 内容 | 来源文件 | 落到本仓库 | 阶段 | 许可 |
+| --- | --- | --- | --- | --- |
+| HCPU 内存布局、RAM0/1/2 尺寸、mailbox 地址、PSRAM base | `drivers/cmsis/sf32lb57x/mem_map.h` | `chips/sf32/sf32lb57x/sf32lb57_memorymap.h` | M0/M1A | Apache-2.0 |
+| 106 条 HCPU IRQ 编号、`__NVIC_PRIO_BITS = 3` | `drivers/cmsis/sf32lb57x/register.h` | `chips/sf32/sf32lb57x/sf32lb57_irq.h`、`chips/sf32/include/irq.h` | M1A | Apache-2.0 |
+| USART 寄存器偏移、`USART1_BASE = 0x50084000`、`CR1/ISR` 位定义 | `drivers/cmsis/Include/usart.h`、`drivers/cmsis/sf32lb57x/register.h` | `chips/sf32/sf32lb57x/sf32lb57_usart.h` | M1A | Apache-2.0 |
+| FTAB / `image_header_enc` / `run_img` 行为 | `middleware/dfu/dfu.h`、`middleware/dfu/dfu.c` | `docs/boot-contract.md`（仅文档） | M0 | Apache-2.0 |
+
+判定标准：以上都是**结构体/宏/常量**的重新表述，没有绑定 SDK 的全局变量、句柄或初始化顺序。
+`sf32lb57_usart.h` 只暴露寄存器地址与位，不泄漏 `USART_TypeDef`、`HAL_StatusTypeDef`
+或任何 HAL 句柄给 NuttX 上层。
+
+如果未来需要直接 `#include` 上述 SDK 头（例如为了 MPU 或 PMU 寄存器），
+必须作为**新增依赖**登记在第 4 节，并说明为什么不能用本仓库的定义。
+
+---
+
+## 3. 明确排除的 SDK 模块
+
+| 模块 | 排除原因 | 若将来需要 |
+| --- | --- | --- |
+| `drivers/hal/*.c`（bf0_hal_*.c） | 单次 `HAL_Init()` + HAL tick + 全局状态不可控，与 NuttX 的 IRQ/tick 所有权冲突 | 逐文件桥接并在第 4 节登记，禁止 glob |
+| `drivers/cmsis/sf32lb57x/Templates/system_bf0_ap.c` | 自带 `SystemInit()`（VTOR、CPACR、cache、MPU、`SystemPowerOnModeInit()`、PLL/LDO） | 只可参考寄存器序列，按 NuttX 所有权重写 |
+| RT-Thread（`rt_*`、`rtconfig.h`、`BSP_USING_*`） | 与 NuttX 调度器/tick/设备模型冲突 | 不引入 |
+| `chips/sf32lb52/ipc_queue/*`（IPC queue / mailbox） | 本轮单核、不用 mailbox | M1D 或后续，按需登记 |
+| `sf32lb52_lcpu_boot.c`、`bf0_lcpu_init.c`、LC 补丁 | 本轮只做 HCPU，未启动 LCPU | 后续阶段 |
+| `pmu_ldo_update.c`、`bf0_pin_const.c`、`lcpu_config_type.c` | 依赖 HAL 全局状态与板级配置表 | 需要时重写为原生代码 |
+| `drivers/cmsis/*/l*patch*.c`、`bt_rf_fulcal.c` | 无线/LCPU 专用 | 无线阶段 |
+| 预编译 `libs/<board>/*.a`（旧 52 板的做法） | 不可审计、无法定位符号来源 | 原则禁止；如确需，必须逐符号登记 |
+
+---
+
+## 4. 过渡桥接登记表（本轮为空）
+
+本轮**没有任何桥接模块**。表格保留为后续批次的登记位。
+
+| # | 模块/文件 | 来源 commit | 用途 | 运行阶段 | 进入镜像的对象 | 隐藏全局状态 | 替换条件 | 状态 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| — | （无） | — | — | — | — | — | — | — |
+
+“零桥接”是可验证的：见第 1 节表格，尤其 `compile_commands.json` 的 6 个
+`vendor/sifli` 编译单元，和 `nm` 里不存在的 `HAL_*` / `rt_*` 符号。
+
+### 4.1 允许但不使用的候选（M1B/M1C 决策点）
+
+下面这些如果将来要用，必须先在本表登记，并说明为什么原生实现不可行：
+
+1. **MPI2 XIP 初始化**：本轮完全依赖引导器。若 M1B 发现引导器并不保证 XIP，
+   需要最小的 MPI2 读配置桥接（只读、不擦写）。
+2. **USART1 kernel clock 查询**：若无法用原生 RCC 读取，可能需要一段只读寄存器序列。
+3. **PMU/LDO 电压**：只有在确认现有电压不满足 240 MHz 时才考虑。
+
+注意：以上都**不得**以“调用 `HAL_Init()` 顺带解决”的方式引入。
+
+---
+
+## 5. 半实现模块的显式失败点
+
+本轮的策略是：不实现的功能**必须让构建失败**，而不是返回成功。
+
+| 配置 | 触发文件 | 结果 |
+| --- | --- | --- |
+| `CONFIG_DEV_CONSOLE` 或 `CONFIG_STANDARD_SERIAL` | `chips/sf32/sf32_serial_unimplemented.c` | `#error`：串口下半部属 M1C |
+| `CONFIG_TIMER_ARCH` | `chips/sf32/sf32_timer_unimplemented.c` | `#error`：SysTick/`up_timer_initialize` 属 M1C |
+| `CONFIG_DEV_GPIO` | `chips/sf32/sf32_gpio_unimplemented.c` | `#error`：原生 GPIO/pinmux 属 M1C |
+| `CONFIG_ARMV8M_ICACHE` / `CONFIG_ARMV8M_DCACHE` | `chips/sf32/sf32_start.c` | `#error`：cache 属 M1B/M1D |
+| `CONFIG_ARM_MPU` | `chips/sf32/sf32_start.c` | `#error`：MPU 属 M1D |
+| `CONFIG_ARCH_RAMVECTORS` | `chips/sf32/sf32_start.c` | `#error`：未实现 |
+| `CONFIG_BUILD_PROTECTED` / `CONFIG_BUILD_KERNEL` | `sf32_start.c`、`sf32_allocateheap.c` | `#error`：只支持 flat |
+| `CONFIG_MM_REGIONS > 1`、`CONFIG_MM_KERNEL_HEAP` | `sf32_allocateheap.c` | `#error`：只定义一个堆区 |
+
+另外 `boards/sf32lb57gy_lcd/src/sf32lb57gy_bringup.c` 的
+`board_app_initialize()` 返回 `OK` 但**不注册任何设备**，并用 `binfo()` 明确说明
+“M1A 无板级设备”。它不是驱动占位：没有任何 `/dev/*` 被创建，也没有任何 API 假装可用。
+
+---
+
+## 6. 复核方法
+
+评审或后续批次可用下面三步重新验证“零 SDK 依赖”：
+
+```bash
+# 1. 参与编译的厂商目录源文件（应为 6 个显式文件）
+python3 -c 'import json,sys;d=json.load(open(sys.argv[1]));
+print("\n".join(e["file"] for e in d if "/vendor/sifli/" in e["file"]))' \
+  "$EVIDENCE/compile_commands.json"
+
+# 2. 镜像内禁止符号（应全部不存在）
+arm-none-eabi-nm "$EVIDENCE/nuttx" | grep -E 'HAL_Init|HAL_RCC|HAL_GPIO|rt_thread|SystemPowerOnModeInit'
+
+# 3. 完整静态契约（向量/MSP/LMA-VMA/栈堆/ABI/HAL 符号）
+bash vendor/sifli/boards/sf32lb57gy_lcd/scripts/static-check.sh "$EVIDENCE/nuttx"
+```
+
+第三步的输出会随每轮构建保存在 `evidence/build-sf32lb57gy-lcd-nsh-*/static-check.txt`。

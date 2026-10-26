@@ -1,0 +1,95 @@
+/****************************************************************************
+ * vendor/sifli/chips/sf32/sf32lb57x/sf32lb57_usart.h
+ *
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.  The
+ * ASF licenses this file to you under the Apache License, Version 2.0 (the
+ * "License"); you may not use this file except in compliance with the
+ * License.  You may obtain a copy of the License at
+ *
+ *   http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS, WITHOUT
+ * WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.  See the
+ * License for the specific language governing permissions and limitations
+ * under the License.
+ *
+ ****************************************************************************/
+
+/* Minimal SF32LB57 USART register definitions.
+ *
+ * These are plain register offsets taken from the fixed official SDK
+ * reference (SiFli-SDK d0a932f8):
+ *   drivers/cmsis/Include/usart.h          (USART_TypeDef layout)
+ *   drivers/cmsis/sf32lb57x/register.h     (USART1_BASE 0x50084000)
+ *
+ * Only the handful of fields needed by the polled early-output path are
+ * declared.  No HAL type, handle or function is exposed to NuttX code: this
+ * header is the native boundary for M1A and is extended only when the real
+ * interrupt driven driver arrives (M1C).
+ */
+
+#ifndef __VENDOR_SIFLI_CHIPS_SF32_SF32LB57X_USART_H
+#define __VENDOR_SIFLI_CHIPS_SF32_SF32LB57X_USART_H
+
+/****************************************************************************
+ * Included Files
+ ****************************************************************************/
+
+#include <nuttx/config.h>
+#include <stdint.h>
+
+/****************************************************************************
+ * Pre-processor Definitions
+ ****************************************************************************/
+
+/* Register block base addresses (register.h) */
+
+#define SF32LB57_USART1_BASE        0x50084000
+#define SF32LB57_USART2_BASE        0x50085000
+#define SF32LB57_USART3_BASE        0x50086000
+
+/* Register offsets (usart.h USART_TypeDef) */
+
+#define SF32LB57_USART_CR1_OFFSET   0x00
+#define SF32LB57_USART_CR2_OFFSET   0x04
+#define SF32LB57_USART_CR3_OFFSET   0x08
+#define SF32LB57_USART_BRR_OFFSET   0x0c
+#define SF32LB57_USART_ISR_OFFSET   0x1c
+#define SF32LB57_USART_ICR_OFFSET   0x20
+#define SF32LB57_USART_RDR_OFFSET   0x24
+#define SF32LB57_USART_TDR_OFFSET   0x28
+
+#define SF32LB57_USART1_CR1         (SF32LB57_USART1_BASE + \
+                                     SF32LB57_USART_CR1_OFFSET)
+#define SF32LB57_USART1_ISR         (SF32LB57_USART1_BASE + \
+                                     SF32LB57_USART_ISR_OFFSET)
+#define SF32LB57_USART1_TDR         (SF32LB57_USART1_BASE + \
+                                     SF32LB57_USART_TDR_OFFSET)
+
+/* CR1 bits (usart.h) */
+
+#define SF32LB57_USART_CR1_UE       (1 << 0)
+#define SF32LB57_USART_CR1_RE       (1 << 2)
+#define SF32LB57_USART_CR1_TE       (1 << 3)
+
+/* ISR bits (usart.h) */
+
+#define SF32LB57_USART_ISR_TXE      (1 << 7)
+#define SF32LB57_USART_ISR_TC       (1 << 6)
+
+/****************************************************************************
+ * Public Types
+ ****************************************************************************/
+
+#ifndef __ASSEMBLY__
+
+/* Read/write helpers are provided by arch/arm/src/common/arm_internal.h
+ * (getreg32/putreg32); this header deliberately declares no functions.
+ */
+
+#endif /* __ASSEMBLY__ */
+
+#endif /* __VENDOR_SIFLI_CHIPS_SF32_SF32LB57X_USART_H */

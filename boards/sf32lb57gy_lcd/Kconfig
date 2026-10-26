@@ -1,0 +1,11 @@
+#
+# For a description of the syntax of this configuration file,
+# see the file kconfig-language.txt in the NuttX tools repository.
+#
+# Board-specific configuration for the SF32LB57GY LCD board.
+#
+# There is nothing board-selectable yet: the first port has a single nsh
+# configuration and keeps all board differences in
+# boards/sf32lb57gy_lcd/include/board.h and src/.  Board options (LCD, camera,
+# EPIC, touch, storage) are added together with their drivers, not before.
+#

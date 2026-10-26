@@ -1,0 +1,54 @@
+# ##############################################################################
+# vendor/sifli/chips/sf32/CMakeLists.txt
+#
+# Licensed to the Apache Software Foundation (ASF) under one or more
+# contributor license agreements.  See the NOTICE file distributed with this
+# work for additional information regarding copyright ownership.  The ASF
+# licenses this file to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS, WITHOUT
+# WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.  See the
+# License for the specific language governing permissions and limitations
+# under the License.
+#
+# ##############################################################################
+
+# Explicit source list only.  No glob over vendor HAL directories, no global
+# USE_HAL_DRIVER, no SDK include path injection.  Anything that is not listed
+# here is not part of the image; see docs/dependency-ledger.md.
+
+set(SRCS
+    sf32_start.c
+    sf32_irq.c
+    sf32_allocateheap.c
+    sf32_lowputc.c
+)
+
+# A configuration that asks for a driver this batch does not implement must
+# fail the build.  These translation units contain a single #error.
+
+if(CONFIG_DEV_CONSOLE OR CONFIG_STANDARD_SERIAL)
+  list(APPEND SRCS sf32_serial_unimplemented.c)
+endif()
+
+if(CONFIG_TIMER_ARCH)
+  list(APPEND SRCS sf32_timer_unimplemented.c)
+endif()
+
+if(CONFIG_DEV_GPIO)
+  list(APPEND SRCS sf32_gpio_unimplemented.c)
+endif()
+
+target_sources(arch PRIVATE ${SRCS})
+
+# SF32LB57_HCPU marks the HCPU build of a dual-core die.  It is a plain
+# compile-time selector for the register set, not a SDK/HAL switch.
+
+target_compile_definitions(arch PRIVATE SF32LB57_HCPU=1)
+
+target_include_directories(arch PRIVATE ${NUTTX_CHIP_ABS_DIR}/include)
