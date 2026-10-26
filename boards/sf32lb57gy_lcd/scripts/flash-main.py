@@ -24,28 +24,18 @@
 
 import argparse
 import hashlib
+import os
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
-MAIN_BASE = 0x12200000
-MAIN_SIZE = 0x00200000
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import sf32_image_profile as profile  # noqa: E402
 
-# RAM window the current NuttX configuration is linked for (HPSYS RAM0 only;
-# the SFBL bootloader image lives at 0x20020000).
-NUTTX_RAM_LO = 0x20000000
-NUTTX_RAM_HI = 0x20020000
-
-# The original SDK firmware uses a different (larger) RAM layout, so restoring
-# the backup needs its own profile.
-SDK_RAM_LO = 0x20000000
-SDK_RAM_HI = 0x2006fc00
-
-FLASH_LO = 0x12000000
-FLASH_HI = 0x12600000
-
-MIN_IMAGE = 512          # at least the full 122-entry vector table
+MAIN_BASE = profile.MAIN_BASE
+MAIN_SIZE = profile.MAIN_SIZE
+MIN_IMAGE = profile.MIN_IMAGE
 
 
 def find_sftool(explicit):
@@ -67,45 +57,9 @@ def find_sftool(explicit):
     raise SystemExit("FAIL: sftool not found; pass --sftool")
 
 
-def check_image(data, ram_lo, ram_hi):
-    """Sanity-check a candidate image before it is written.
-
-    This is the last guard before NAND/NOR content changes, so it must reject
-    everything that cannot boot under the current contract (review issue R6):
-
-      - shorter than a complete vector table
-      - larger than the main partition
-      - MSP outside the RAM window this image was linked for, or unaligned
-      - reset vector without the Thumb bit, or outside *this file* (not merely
-        inside the flash window: the bootloader and DFU regions are next door)
-    """
-    problems = []
-    if not data:
-        return ["image is empty"]
-    if len(data) < MIN_IMAGE:
-        problems.append("image is only %d bytes, a full vector table needs %d"
-                        % (len(data), MIN_IMAGE))
-    if len(data) > MAIN_SIZE:
-        problems.append("image is 0x%x bytes, larger than the 0x%x partition"
-                        % (len(data), MAIN_SIZE))
-
-    msp = int.from_bytes(data[0:4], "little")
-    reset = int.from_bytes(data[4:8], "little")
-
-    if not (ram_lo <= msp <= ram_hi):
-        problems.append("vector[0] MSP 0x%08x is outside 0x%08x..0x%08x"
-                        % (msp, ram_lo, ram_hi))
-    if msp % 8:
-        problems.append("vector[0] MSP 0x%08x is not 8-byte aligned" % msp)
-    if not (reset & 1):
-        problems.append("vector[1] reset 0x%08x has no Thumb bit" % reset)
-
-    entry = reset & ~1
-    if not (MAIN_BASE <= entry < MAIN_BASE + len(data)):
-        problems.append("vector[1] reset 0x%08x is outside this image"
-                        " (0x%08x..0x%08x)"
-                        % (entry, MAIN_BASE, MAIN_BASE + len(data)))
-    return problems
+def check_image(data, name="nuttx"):
+    """Board contract check, shared with decode-ftab.py."""
+    return profile.check_image(data, name)
 
 
 def main():
@@ -141,11 +95,7 @@ def main():
     print("untouched  : FTAB 0x12000000, bootloader 0x12010000, "
           "everything above 0x%08x" % (MAIN_BASE + len(data)))
 
-    problems = check_image(data,
-                           NUTTX_RAM_LO if args.profile == "nuttx"
-                           else SDK_RAM_LO,
-                           NUTTX_RAM_HI if args.profile == "nuttx"
-                           else SDK_RAM_HI)
+    problems = check_image(data, args.profile)
     if problems:
         print()
         for p in problems:

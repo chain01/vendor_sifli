@@ -23,8 +23,12 @@
 
 import argparse
 import hashlib
+import os
 import struct
 import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import sf32_image_profile as profile  # noqa: E402
 
 SEC_CONFIG_MAGIC = 0x53454346
 FTAB_OFFSET = 0x0004
@@ -73,6 +77,12 @@ def main():
         default=[],
         metavar="FILE@ADDR",
         help="application image plus its flash address (may be repeated)",
+    )
+    ap.add_argument(
+        "--profile",
+        choices=sorted(profile.PROFILES),
+        default="nuttx",
+        help="RAM window the image was linked for (default: nuttx)",
     )
     ap.add_argument(
         "--image-window",
@@ -173,29 +183,19 @@ def main():
             print("  FAIL: image address does not match ftab[4].base")
             rc = 1
         msp, reset = struct.unpack_from("<II", img, 0)
-        msp_in_ram = 0x20000000 <= msp <= 0x20080000
-        msp_aligned = msp % 8 == 0
-        entry = reset & ~1
-        entry_in_window = 0x12000000 <= entry <= 0x12400000
-        print("  vector[0] MSP   = 0x%08x (RAM? %s, 8B aligned? %s)"
-              % (msp, msp_in_ram, msp_aligned))
-        print("  vector[1] reset = 0x%08x (Thumb? %s, in window? %s)"
-              % (reset, bool(reset & 1), entry_in_window))
+        print("  vector[0] MSP   = 0x%08x" % msp)
+        print("  vector[1] reset = 0x%08x" % reset)
 
-        # Any contract violation is a hard failure, not a printed observation
-        # (review issue R6).
-        if not msp_in_ram:
-            print("  FAIL: MSP is outside the RAM window")
+        # Validate with the same profile logic the writer uses, so this report
+        # can never back an image that flash-main.py would reject (R6).
+        problems = profile.check_image(img, args.profile)
+        if problems:
+            for problem in problems:
+                print("  FAIL: %s" % problem)
             rc = 1
-        if not msp_aligned:
-            print("  FAIL: MSP is not 8-byte aligned")
-            rc = 1
-        if not (reset & 1):
-            print("  FAIL: reset vector has no Thumb bit")
-            rc = 1
-        if not entry_in_window:
-            print("  FAIL: reset vector is outside the HCPU image window")
-            rc = 1
+        else:
+            print("  profile check: OK (%s)" % args.profile)
+
         # The stored length must at least cover the vector table; a much
         # longer length means trailing padding or stale metadata.
         if hcpu_img_len and hcpu_img_len > len(img):

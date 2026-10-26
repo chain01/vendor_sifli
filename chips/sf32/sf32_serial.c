@@ -600,16 +600,20 @@ void arm_earlyserialinit(void)
   int ret;
 
   /* Called from __start() *after* .bss/.data are initialised, so the driver
-   * state is valid here.  Verify that invariant instead of trusting the call
-   * site: if this ever runs before the copy loops, priv->base/clock are stale
-   * RAM and the port would be programmed through a bogus pointer (review
-   * issue R1).  arm_lowputs() only needs the UART registers, so it can report
-   * the problem even in that case.
+   * state is valid here.
+   *
+   * Check the pointer *identity* first: a stale/non-NULL pointer must not be
+   * dereferenced, otherwise the diagnostic itself faults (review issue R1
+   * follow-up).  Only after the address is known to be ours do we look at the
+   * fields.  arm_lowputs() only needs the UART registers, so it can report the
+   * problem even then.
    */
 
-  if (CONSOLE_DEV.priv == NULL)
+  g_usart1_early_ok = false;
+
+  if (CONSOLE_DEV.priv != SF32_USART1)
     {
-      arm_lowputs("\r\nSF32:ERROR early serial before data init\r\n");
+      arm_lowputs("\r\nSF32:ERROR early serial bad device pointer\r\n");
       return;
     }
 
@@ -626,7 +630,6 @@ void arm_earlyserialinit(void)
 
   if (sf32_pinmux_console_init() < 0)
     {
-      g_usart1_early_ok = false;
       arm_lowputs("\r\nSF32:ERROR console pinmux failed\r\n");
       return;
     }
@@ -634,12 +637,6 @@ void arm_earlyserialinit(void)
   ret = sf32_setup(&CONSOLE_DEV);
   if (ret < 0)
     {
-      g_usart1_early_ok = false;
-
-      /* arm_lowputs() only needs the UART registers, so it still works when
-       * the driver setup failed.
-       */
-
       arm_lowputs("\r\nSF32:ERROR early USART1 setup failed\r\n");
       return;
     }
@@ -658,19 +655,37 @@ void arm_earlyserialinit(void)
 
 void arm_serialinit(void)
 {
+  /* Retry the port setup once: .data/.bss are definitely valid in this
+   * context, so a failure here is a real hardware/configuration problem.
+   */
+
+  if (!g_usart1_early_ok)
+    {
+      if (sf32_setup(&CONSOLE_DEV) == OK)
+        {
+          g_usart1_early_ok = true;
+          syslog(LOG_WARNING, "SF32: console setup retried successfully at"
+                              " serial init\n");
+        }
+    }
+
+  if (!g_usart1_early_ok)
+    {
+      /* Do not register a console whose state is known to be untrustworthy:
+       * it would turn every later problem into a misleading driver bug.  The
+       * board cannot work without its console, so fail loudly and stop here
+       * instead; the message goes through the raw polled path, which may
+       * still work even when the driver setup did not.
+       */
+
+      _err("FATAL: USART1 console could not be configured, refusing to"
+           " register /dev/console\n");
+      PANIC();
+      return;
+    }
+
 #ifdef HAVE_SERIAL_CONSOLE
   uart_register("/dev/console", &CONSOLE_DEV);
 #endif
   uart_register("/dev/ttyS0", &TTYS0_DEV);
-
-  if (!g_usart1_early_ok)
-    {
-      /* The tty upper half skips setup() for a console that was already
-       * "initialised" at boot, so a silent failure here would leave the
-       * console unconfigured for the whole run.
-       */
-
-      syslog(LOG_ERR, "SF32: console registered without a successful"
-                      " early USART1 setup\n");
-    }
 }

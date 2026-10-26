@@ -186,6 +186,7 @@ void up_putc(int ch)
 {
   irqstate_t flags;
   uint32_t cr1;
+  int tries;
 
   /* If the previous stage did not leave the transmitter enabled there is no
    * safe way to emit a character without taking over pinmux/clock ownership
@@ -199,21 +200,37 @@ void up_putc(int ch)
       return;
     }
 
-  /* The driver's TX path runs from the USART interrupt, which shares TDR with
-   * this polled path.  "check TXE then write" must be atomic, otherwise the
-   * ISR can fill TDR in between and this write would clobber it.
+  /* The driver's TX path runs from the USART interrupt and shares TDR with
+   * this polled path, so "check TXE then write" must not be interrupted.
+   *
+   * The *wait* for TXE must stay outside the critical section though: a
+   * bounded wait of up to SF32_LOWPUTC_POLL_LIMIT MMIO reads with interrupts
+   * disabled would add an unbounded interrupt latency and cost RX bytes
+   * (review issue R5).  So: wait with interrupts enabled, then enter the
+   * critical section only for a single re-check plus the store.  If the ISR
+   * took the TXE slot in between, retry a bounded number of times.
    */
 
-  flags = up_irq_save();
-  if (sf32_usart_ready(SF32LB57_USART_ISR_TXE))
+  for (tries = 0; tries < 4; tries++)
     {
-      putreg32((uint32_t)(ch & 0xff), SF32LB57_USART1_TDR);
+      if (!sf32_usart_ready(SF32LB57_USART_ISR_TXE))
+        {
+          break;
+        }
+
+      flags = up_irq_save();
+      if ((getreg32(SF32LB57_USART1_ISR) & SF32LB57_USART_ISR_TXE) != 0)
+        {
+          putreg32((uint32_t)(ch & 0xff), SF32LB57_USART1_TDR);
+          up_irq_restore(flags);
+          break;
+        }
+
+      up_irq_restore(flags);
     }
 
-  up_irq_restore(flags);
-
-  /* Wait for transmission complete with interrupts re-enabled: a long TC
-   * wait inside the critical section would block RX and cost input bytes.
+  /* Wait for transmission complete with interrupts enabled: a long TC wait
+   * inside the critical section would block RX and cost input bytes.
    * Bounded for the same reason as the TXE wait.
    */
 

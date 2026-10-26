@@ -1,2 +1,3 @@
-# Independent sub-repo (managed separately)
-boards/sf32lb52/libs/
+# Python bytecode from the host-side helper scripts
+__pycache__/
+*.pyc
