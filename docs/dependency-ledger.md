@@ -102,6 +102,24 @@ boards/sf32lb57gy_lcd/src/sf32lb57gy_bringup.c
 
 ---
 
+## 4. 通用 NuttX 修改（必须单独评审）
+
+### 4.1 `nuttx/arch/arm/src/arm_m/arm_vectors.c`
+
+| 项目 | 内容 |
+| --- | --- |
+| 改动 | `start()` 由普通 C 函数改为 `naked_function`，第一条指令清 `MSPLIM/PSPLIM`，然后 `bl arm_initialize_stack`、`ldr r1,=__start`、`bx r1` |
+| 原因 | SF32LB57 的 SFBL 引导器移交时留下 `MSPLIM = 0x20040000`，而应用初始 MSP 为 `0x20003c60`；ARMv8-M 在每次 SP 更新时检查 MSPLIM，通用跳板第一条 `push {r3,lr}` 即触发 STKOF HardFault（实板实测，见 `docs/validation/M1B.md` 第 3 节） |
+| 为什么不能放在 BSP | `_vectors[1]` 由 `arm_vectors.c` 生成，BSP 无法覆盖；C 函数序言会先压栈，再执行任何内联汇编 |
+| 影响面 | 所有 ARMv8-M 芯片。清零是幂等的；`arm_initialize_stack()` 在 `CONFIG_ARMV8M_STACKCHECK_HARDWARE` 下会重新设置限值，功能不削弱 |
+| 非 ARMv8-M | `#if defined(CONFIG_ARCH_ARMV8M)` 保护，v6-M/v7-M 行为不变 |
+| 回退方式 | 还原该文件即可；回退后 SF32LB57 会在启动第一条指令 HardFault |
+| 证据 | `evidence/hw-m1b-boot-20261026/registers.txt` |
+
+其余 nuttx/apps 文件未修改。
+
+---
+
 ## 5. 半实现模块的显式失败点
 
 本轮的策略是：不实现的功能**必须让构建失败**，而不是返回成功。

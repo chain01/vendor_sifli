@@ -41,9 +41,13 @@ UART 与恢复路径，并区分**已经实测**、**本板配置快照**、**�
 | SysTick 进入应用时的状态 | 未确认；本轮入口显式关闭 | 未确认 |
 | HCPU 可用 RAM | ptab 声明到 `0x2006fc00`，但引导器镜像占用 `0x20020000` 起 | **实板读回** |
 | NuttX RAM 窗口 | **`0x20000000..0x20020000`（128 KiB）** | 本轮设计（受上一条约束） |
+| 栈限寄存器（MSPLIM） | 引导器移交时 `0x20040000`；必须在首条压栈前清零 | **实板调试** |
 | 首次上板前的 Flash 备份 | **已完成**（FTAB / 引导器 / main + SHA-256） | **实板读回** |
+| NuttX 实板启动 | **已到 `up_idle`**，3/3 复位一致，无 fault | **实板运行** |
 
-**一句话**：契约已闭合到“可以安全地只写 `main` 分区并随时恢复”的程度；NuttX 尚未在实板上运行。
+**一句话**：引导链、镜像协议、备份与恢复路径都已闭合；NuttX 已在实板上启动到
+`up_idle`（3/3 复位一致，无 fault），但还**没有** tick、`/dev/console` 和 NSH 交互
+（M1C 范围）。
 
 ### 1.1 备份（2026-10-26，只读）
 
@@ -169,12 +173,40 @@ void run_img(uint8_t *dest) {
 即：引导器**只**设置 MSP 与 PC，**不**设置 VTOR、**不**关闭 SysTick、
 **不**清理 BASEPRI / PRIMASK / NVIC pending、`不`保证 FPU 已使能。
 
+2026-10-26 实板调试补充了一个**致命细节**：引导器移交时还留下了
+**`MSPLIM = 0x20040000`**（它自己 RAM 栈区的限值），而应用的初始 MSP 是
+`0x20003c60`。ARMv8-M 在**每次 SP 更新**时都检查 MSPLIM，所以 NuttX 通用向量
+跳板的第一条 `push {r3, lr}` 立即触发 `STKOF` → HardFault，应用一行代码都执行不到。
+
+实测证据（J-Link，`ipsp` 见 `evidence/hw-m1b-boot-20261026/registers.txt`）：
+
+```
+断点落在应用 reset 向量：SP = 0x20003c60  MSPLIM = 0x20040000  IPSR = 0
+单步一条 push {r3,lr}：  SP = 0x20040000  IPSR = 3(HardFault)
+                        CFSR = 0x00100000 (STKOF)  HFSR = 0x40000000 (FORCED)
+```
+
+SiFli 自己的 `startup_bf0_hcpu.S` 正是这么处理的：
+
+```asm
+Reset_Handler:
+    ldr  sp, = __StackTop
+    ldr  r0, = __StackLimit
+    msr  msplim, r0
+```
+
+因此本移植必须：**在第一条压栈指令之前把 MSPLIM/PSPLIM 清零**。
+这需要在 `nuttx/arch/arm/src/arm_m/arm_vectors.c` 里把 `start()` 改成 naked 函数
+（见 `docs/dependency-ledger.md` 的“通用 NuttX 修改”一节），BSP 层无法覆盖
+`_vectors[1]`。
+
 ### 4.2 NuttX 自己设置的部分（本轮实现）
 
 | 项目 | NuttX 行为 | 文件 |
 | --- | --- | --- |
+| **栈限寄存器** | 向量跳板第一条指令清零 `MSPLIM/PSPLIM`（引导器留下的 `0x20040000` 会让首条 push 立即 STKOF）；`__start()` 再清一次 | `nuttx/arch/arm/src/arm_m/arm_vectors.c`、`sf32_start.c` |
 | 向量表位置 | `_vectors` 位于 `.text` 起始 = `0x12200000`，`KEEP(*(.vectors))`，512 B 对齐 | `boards/sf32lb57gy_lcd/scripts/ld.script` |
-| VTOR | `__start()` 与 `up_irqinitialize()` 各写一次 `SCB->VTOR = _vectors` | `chips/sf32/sf32_start.c`, `sf32_irq.c` |
+| VTOR | `__start()` 与 `up_irqinitialize()` 各写一次 `SCB->VTOR = _vectors`；**不能依赖引导器**（实测引导器移交时 VTOR 仍指向它自己的 RAM 表 `0x20020000`） | `chips/sf32/sf32_start.c`, `sf32_irq.c` |
 | 入口 | `ENTRY(__start)`；向量[1] 指向 ARMv8-M 通用 `start()`，它调用 `arm_initialize_stack()` 后跳 `__start` | 静态核对通过 |
 | 初始 MSP | `_vectors[0] = _ebss + CONFIG_IDLETHREAD_STACKSIZE` = `0x20003c60`，8 B 对齐 | 静态核对通过 |
 | 中断屏蔽 | 入口 `cpsid i`；随后 `msr basepri, #0`（防止前级遗留 BASEPRI 永久屏蔽） | `sf32_start.c` |
@@ -185,14 +217,13 @@ void run_img(uint8_t *dest) {
 
 ### 4.3 尚未确认
 
-1. **安全态**：CPU 进入 main 时是 Secure 还是 Non-secure。本轮不写 SAU、不写 VTOR_S，
-   也不按 Non-secure 假设编程；若实际为 Secure 且引导器已配置 SAU，行为不变；
-   若引导器切到 Non-secure，则 `VTOR` 写入的是 Secure 别名，需要改为 `VTOR_S`。
-   → M1B 需读 `SCB->AIRCR`/`0xE000ED08` 实际值与 `DHCSR`/启动日志确认。
-2. **FAULTMASK**：入口未显式清除（只清 PRIMASK/BASEPRI）。若前级留下 FAULTMASK，
-   HardFault 会升级为 lockup。M1B 需读 `xPSR` 快照确认。
+1. **安全态**：J-Link 报告 `Security extension: not implemented`，且 FTAB 无公钥/签名，
+   实践上按“无 TrustZone、无签名校验”使用。efuse 的 `SECEN`/`SSEN` 位仍未读。
+2. **FAULTMASK**：入口未显式清除（只清 PRIMASK/BASEPRI/MSPLIM）。若前级留下 FAULTMASK，
+   HardFault 会升级为 lockup。M1B 实测未出现，但未专门验证。
 3. **向量表内容**：向量[2..13] 由 ARMv8-M 通用实现填充（`exception_common` / `exception_direct`），
    本轮没有为保留向量（7..10、13）安装处理函数；被误触发时走通用分发并报错。
+4. **引导器移交时的 FPU 状态**：CPACR 是否已使能未读；NuttX 自己调用 `arm_fpuconfig()`。
 
 ---
 
@@ -265,15 +296,18 @@ RAM 窗口不越过 `0x20020000`（引导器镜像起点）。板级 `_Static_as
 | --- | --- | --- |
 | HCLK（现有固件运行时） | 应用横幅打印 240000000 Hz；由**应用自己**配置 | 实测（日志） |
 | HCLK（进入 NuttX 时） | 引导器只把 sysclk 切到 HXT48（48 MHz），随后 `run_img` 跳到应用；应用的 240 MHz 由应用自己设置 | SDK 源码 + 推断 |
+| **USART1 内核时钟** | **48 MHz**（实板读数：`BRR = 0x30`，1 Mbaud，过采样 16 → fck = 1e6 × 48） | **实测（寄存器）** |
 | HXT / RC / PLL | 由 ROM/引导器配置；本板无读数 | 未确认 |
-| PMU / LDO 电压 | 同上 | 未确认 |
+| PMU / LDO 电压 | 同上；J-Link 读到 VTref = 3.309 V（板级供电正常） | 部分实测 |
 | MPI2 XIP 时钟与 Flash wait states | 由引导器配置；NuttX 未触碰 | 未确认 |
-| USART1 内核时钟 | 未确认（SDK 的 `HAL_RCC_GetPCLKFreq` 路径未核对） | 未确认 |
 | SysTick 参考时钟 | 未启用（`CONFIG_SUPPRESS_TIMER_INTS=y`） | 本轮设计 |
 
 **重要**：不要假设 NuttX 启动时 HCLK = 240 MHz。引导器正常启动路径在
 `HAL_RCC_HCPU_ClockSelect(RCC_CLK_MOD_SYS, RCC_SYSCLK_HXT48)` 之后才跳转，
-240 MHz 是原应用自己配置的。M1C 必须先确认/设置时钟，再算 UART 分频和 SysTick 重载值。
+240 MHz 是原应用自己配置的。
+
+USART1 的 48 MHz 是从**运行中的分频器**反推的（`CR1=0x1000000d`、`BRR=0x30`），
+比“HCLK 是多少”更可靠；M1C 可以直接用它算 BRR，并在板上用回环验证。
 
 本轮**不做任何时钟/电源编程**：不写 PLL、不写 PMU/LDO、不改 Flash 时序。
 `board.h` 中的 `BOARD_HCLK_FREQUENCY` 仅作文档值，并带 `BOARD_HCLK_CONFIRMED 0`
@@ -396,13 +430,23 @@ FTAB、引导器、DFU、资源区一律不写。
 4. 进入 main 时 HCLK 与 USART1 kernel clock 的实际值（调试器读 RCC 寄存器，或示波器）。
 5. 若 NuttX 不启动：串口是否只在引导器阶段有输出，用于区分“没跳过来”与“跳过来但早期挂掉”。
 
-J-Link 通道现状（2026-10-26）：`JLink.exe`（SEGGER V7.94b）能枚举到
-`J-Link CE S/N 69610346`，`VTref = 3.309 V`，但 `connect` 失败
-（generic Cortex-M33 与 `SF32LB57X_NOR` 都退化为 CORTEX-M33，DP 无响应）。
-原因很可能是 **SWD 与 USART1 共用 PA18/PA19**（`bf0_pin_const.h`：PA18=SWCLK func2、
-PA19=SWDIO func2），运行期被 UART 占用；备选 SWD 引脚为 PA43/PA44（func1），
-且 `LPSYS_RCC->SWCR` 可把 SWD 切到 HCPU/LCPU/BCPU。
-需要确认 J-Link 实际接在哪个排针、nRESET 是否接线。
+J-Link 通道（2026-10-26 已打通）：
+
+- `JLink.exe` V7.94b，`J-Link CE S/N 69610346`，`VTref = 3.309 V`。
+- **可用的连接参数**：`si SWD` + `speed 100` + `device Cortex-M4`。
+  J-Link 随后自动识别为 `Cortex-M33 r0p4`（并报告 `Security extension: not
+  implemented`、I-Cache 32 KB / D-Cache 16 KB）。
+- `device Cortex-M33` 或 `device SF32LB57X_NOR` 会退化成通用 CORTEX-M33 并在
+  1000–4000 kHz 下 attach 失败；`Cortex-M4 @ 100 kHz` 反而稳定。
+- 注意：SWD 与 USART1 共用 PA18/PA19（`bf0_pin_const.h`：PA18=SWCLK func2、
+  PA19=SWDIO func2），运行期由 UART 占用；本次能连上说明实际排针走的是可用的调试
+  通路，但**不要在 UART 高频收发时依赖 J-Link 稳定性**。
+
+仍未确认：
+
+1. 引导器是否开启 watchdog（观察是否有周期性复位；本轮 3 次复位均正常，未见重启）。
+2. `MSPLIM` 的其它副作用（除首条 push 外，是否还有别处依赖该值）。
+3. efuse `SECEN`/`SSEN` 位（J-Link 报告无安全扩展，实践上可视为未启用）。
 
 ---
 

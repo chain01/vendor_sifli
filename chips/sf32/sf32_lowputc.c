@@ -83,9 +83,91 @@ static bool sf32_usart_ready(uint32_t mask)
   return false;
 }
 
+/* Raw helpers used only by the bring-up probe: no CR1 gating, bounded waits,
+ * so they can report on a USART whose enable state is unknown.
+ */
+
+static void sf32_raw_putc(int ch)
+{
+  if (!sf32_usart_ready(SF32LB57_USART_ISR_TXE))
+    {
+      return;
+    }
+
+  putreg32((uint32_t)(ch & 0xff), SF32LB57_USART1_TDR);
+  sf32_usart_ready(SF32LB57_USART_ISR_TC);
+}
+
+static void sf32_raw_puts(const char *s)
+{
+  while (*s != '\0')
+    {
+      sf32_raw_putc(*s++);
+    }
+}
+
+static void sf32_raw_hex(uint32_t value)
+{
+  static const char digits[] = "0123456789abcdef";
+  int shift;
+
+  for (shift = 28; shift >= 0; shift -= 4)
+    {
+      sf32_raw_putc(digits[(value >> shift) & 0xf]);
+    }
+}
+
 /****************************************************************************
  * Public Functions
  ****************************************************************************/
+
+/****************************************************************************
+ * Name: sf32_early_console_probe
+ *
+ * Description:
+ *   Bring-up probe for the earliest possible UART output.
+ *
+ *   The bootloader configures USART1 to print its own "SFBL" banner, but what
+ *   it leaves behind at hand-over is unknown: it may keep the peripheral
+ *   enabled (then up_putc() works as-is) or it may disable/reset it.  This
+ *   function makes the minimum possible assumption:
+ *
+ *     - it does NOT touch BRR, CR2, CR3 or the pin mux, so it inherits the
+ *       baud rate and framing that the previous stage programmed;
+ *     - it only sets UE|TE if they are clear;
+ *     - it then writes a diagnostic line through a raw, un-gated path, so that
+ *       the line appears even if the read-back of CR1 shows the bits did not
+ *       stick.
+ *
+ *   It must only be used from __start(), before NuttX owns the console.
+ *   M1C replaces all of this with a driver that owns pinmux, clock and BRR.
+ *
+ ****************************************************************************/
+
+void sf32_early_console_probe(void)
+{
+  uint32_t cr1;
+
+  cr1 = getreg32(SF32LB57_USART1_CR1);
+  if ((cr1 & (SF32LB57_USART_CR1_UE | SF32LB57_USART_CR1_TE)) !=
+      (SF32LB57_USART_CR1_UE | SF32LB57_USART_CR1_TE))
+    {
+      putreg32(cr1 | SF32LB57_USART_CR1_UE | SF32LB57_USART_CR1_TE,
+               SF32LB57_USART1_CR1);
+    }
+
+  /* Raw, un-gated output: this is the probe itself, so it must not be
+   * suppressed by the CR1 check inside up_putc().
+   */
+
+  sf32_raw_puts("\r\nSF32:P cr1=");
+  sf32_raw_hex(getreg32(SF32LB57_USART1_CR1));
+  sf32_raw_puts(" brr=");
+  sf32_raw_hex(getreg32(SF32LB57_USART1_BRR));
+  sf32_raw_puts(" isr=");
+  sf32_raw_hex(getreg32(SF32LB57_USART1_ISR));
+  sf32_raw_puts("\r\n");
+}
 
 /****************************************************************************
  * Name: up_putc

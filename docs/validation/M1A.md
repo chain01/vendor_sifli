@@ -98,13 +98,19 @@ J-Link 连不上（SWD 与 USART1 共用 PA18/PA19，运行期被 UART 占用）
 **由此产生的代码变更**：NuttX RAM 窗口从 256 KiB 收缩到 128 KiB（RAM0），
 因为引导器镜像占用了 RAM1 起始的 `0x20020000`。
 
-### 2.5 实板运行
+### 2.5 实板运行（M1B，2026-10-26）
 
 | 项目 | 状态 |
 | --- | --- |
-| NuttX 镜像写入 main | 未执行（等待写区确认） |
-| NuttX 启动到 `board_app_initialize` | NOT TESTED |
-| H-01..H-10 | NOT TESTED |
+| NuttX 镜像写入 main | 已完成（6 次，每次独立回读比对一致） |
+| 启动到 `up_idle` | **PASS**，3/3 复位一致，无 fault，VTOR/MSP/PSP 正确 |
+| `/dev/console`、NSH 交互 | NOT TESTED（M1C） |
+| H-01..H-10 | 部分/NOT TESTED，见 `M1B.md` |
+
+详细证据与根因分析见 [`M1B.md`](M1B.md)。M1B 期间发现并修复了一个启动缺陷：
+引导器移交时留下 `MSPLIM = 0x20040000`，导致向量跳板第一条 `push` 即 STKOF；
+修复需要 `nuttx/arch/arm/src/arm_m/arm_vectors.c` 的一处 naked 跳板改动
+（已在 `dependency-ledger.md` 第 4 节登记）。
 
 ---
 

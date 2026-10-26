@@ -121,11 +121,11 @@ fi
 intarget=$(( ${rst:-0} & ~1 ))
 if [ -n "$start" ] && [ "$intarget" -ge "$IMAGE_BASE" ] && [ "$intarget" -lt "$IMAGE_LIMIT" ]; then
   info "reset target disassembly:"
-  "$OBJDUMP" -d --start-address="$intarget" --stop-address="$((intarget + 24))" "$elf" |
-    sed -n '/>:/,$p' | sed 's/^/      /' | head -12
+  "$OBJDUMP" -d --start-address="$intarget" --stop-address="$((intarget + 96))" "$elf" |
+    sed -n '/>:/,$p' | sed 's/^/      /' | head -24
 
   start_thumb=$(printf '%08x' "$((start + 1))")
-  if "$OBJDUMP" -d --start-address="$intarget" --stop-address="$((intarget + 24))" "$elf" |
+  if "$OBJDUMP" -d --start-address="$intarget" --stop-address="$((intarget + 96))" "$elf" |
        grep -q "$start_thumb"; then
     ok "reset trampoline branches to __start ($(hx "$start"), Thumb)"
   else

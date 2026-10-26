@@ -64,6 +64,8 @@
 
 #define SF32LB57_USART1_CR1         (SF32LB57_USART1_BASE + \
                                      SF32LB57_USART_CR1_OFFSET)
+#define SF32LB57_USART1_BRR         (SF32LB57_USART1_BASE + \
+                                     SF32LB57_USART_BRR_OFFSET)
 #define SF32LB57_USART1_ISR         (SF32LB57_USART1_BASE + \
                                      SF32LB57_USART_ISR_OFFSET)
 #define SF32LB57_USART1_TDR         (SF32LB57_USART1_BASE + \

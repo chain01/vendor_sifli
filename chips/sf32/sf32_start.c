@@ -95,6 +95,12 @@
 #define SF32_SYST_RVR               (0xe000e014)  /* SYST_RVR */
 #define SF32_SYST_CVR               (0xe000e018)  /* SYST_CVR */
 
+/* Pointer to the bring-up UART probe (chips/sf32/sf32_lowputc.c).  It is
+ * declared here instead of in a header because it has exactly one caller.
+ */
+
+void sf32_early_console_probe(void);
+
 /****************************************************************************
  * Public Data
  ****************************************************************************/
@@ -138,6 +144,20 @@ void __start(void)
 
   __asm__ __volatile__ ("msr basepri, %0" : : "r"(0) : "memory");
 
+  /* The SFBL bootloader leaves MSPLIM pointing into its own stack area; the
+   * ARMv8-M vector trampoline clears it before its first push (see
+   * arch/arm/src/arm_m/arm_vectors.c).  Clear it once more here so the state
+   * is owned by this file even if the trampoline is ever changed, and so a
+   * stale PSPLIM cannot break the first exception entry.
+   */
+
+  __asm__ __volatile__ ("mov r0, #0\n\t"
+                        "msr msplim, r0\n\t"
+                        "msr psplim, r0"
+                        :
+                        :
+                        : "r0", "memory");
+
   /* Do not inherit a running system tick: from here on the tick belongs to
    * NuttX (M1C).  Disable SysTick, clear its pending bit and stop counting.
    */
@@ -164,6 +184,7 @@ void __start(void)
    * microseconds at 1 Mbaud and do not touch any global state.
    */
 
+  sf32_early_console_probe();
   arm_lowputs("\r\nSF32:M1B entry\r\n");
 
   /* Clear .bss */
