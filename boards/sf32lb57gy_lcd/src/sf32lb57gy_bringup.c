@@ -101,5 +101,15 @@ int board_app_initialize(uintptr_t arg)
   syslog(LOG_INFO, "SF32: board_app_initialize reached (no procfs)\n");
 #endif
 
+#ifdef CONFIG_SF32LB57GY_FAULT_TEST
+  /* H-09: test-only image.  Branch to an address whose Thumb bit is clear;
+   * on ARMv8-M that raises a UsageFault which escalates to HardFault, so the
+   * NuttX fault handler prints PC/LR/stack.  Recovery is an ordinary reset.
+   */
+
+  syslog(LOG_INFO, "SF32:FAULTTEST raising a fault on purpose\n");
+  ((void (*)(void))0xfffffffe)();
+#endif
+
   return OK;
 }

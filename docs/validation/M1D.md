@@ -57,9 +57,29 @@
 
 全部高于验收要求的 25% 余量（当前负载）。证据：`h08-stack-watermark.log`。
 
-**未覆盖**：IRQ 栈没有通过 procfs 暴露；它的下界由硬件 `MSPLIM`
-（= `g_intstackalloc` = `0x200006a8`）约束，运行中已读回确认。
-"IRQ 栈越界注入"仍属未做项。
+**IRQ 栈水位**由 H-09 的故障转储补上：`irq 1076 / 2048 = 52.5%`（余量 47.5%），
+栈基址 `0x200006a8` 与 `MSPLIM` 读回值一致。procfs 不暴露 IRQ 栈，
+所以这一项只能从 fault/coredump 路径取得。
+
+### 1.5 H-09：受控异常（专用测试镜像）
+
+- 配置：`configs/faulttest`（`#include ../nsh/defconfig` + `CONFIG_SF32LB57GY_FAULT_TEST=y`）。
+  `board_app_initialize()` 末尾故意跳到 `0xfffffffe`（Thumb 位为 0）→
+  UsageFault → HardFault。**正常镜像不受影响**（选项默认 n）。
+- 输出（`h09-fault-dump.log`）：
+
+```
+dump_assert_info: Assertion failed panic: at file: /arch/arm/src/arm_m/arm_hardfault.c:186 task: nsh_main
+up_dump_register: R0..R12, SP 20000e08, LR/PC 12209c15, xPSR 60000003, BASEPRI 00000080
+dump_stackinfo: IRQ Stack base 0x200006a8 size 2048 sp 0x20000e08
+dump_stackinfo: User Stack base 0x20004ba0 size 4048 sp 0x20005ae0
+dump_tasks: irq 1076/2048 (52.5%) IDLE 736/4072 hpwork 392/4024 nsh_main 808/4048
+```
+
+- 复位恢复：同一镜像再次 RTS 复位 → **可复现地在同一处 fault**
+  （`h09-after-reset.log`）；刷回正常镜像 → `nsh>` 正常（`h09-recovery-normal-image.log`）。
+- **已知不足**：寄存器转储里的 PC/LR 属于 `arm_hardfault` 入口路径，不是出错指令本身；
+  被中断的上下文只能从栈转储读。后续应显式打印异常帧（CFBP/EXC_RETURN）。
 
 ---
 
@@ -68,7 +88,7 @@
 | 项 | 状态 | 说明 |
 | --- | --- | --- |
 | H-02 断电冷启动 | NOT TESTED | 未做真正断电；对 R1 的最终确认仍缺 |
-| H-09 受控异常 | NOT TESTED | 需要专用测试入口（故意 HardFault 并检查 PC/LR/栈回显 + 复位恢复） |
+| H-09 受控异常 | **PASS（部分）** | 专用测试镜像可复现 fault、寄存器/双栈/任务表完整、复位与换镜像均可恢复；寄存器 PC 属处理入口，异常帧未单独打印 |
 | H-06 1 MiB 回环 | NOT TESTED | 连续接收丢字节仍未解决（见 M1C 第 5 节），不能只写 NOT TESTED 掩盖失败 |
 | H-07 30 min 长稳 | NOT TESTED | 需要 tick 与命令循环长时间运行 |
 | RX 丢字根因 | 进行中 | 已排除"降速可缓解"；下一步用固定序号/CRC + raw/no-echo 对照 |
@@ -78,8 +98,8 @@
 
 ## 3. 下一步顺序
 
-1. H-09 受控异常：加专用测试配置（不进入 nsh defconfig），触发 HardFault，
-   记录 `arm_hardfault` 的输出与复位恢复。
+1. ~~H-09 受控异常~~ **已完成（部分）**：见 1.5。
 2. RX：raw/no-echo 对照实验，确认阻塞窗口归属（tty 回显 vs 驱动 RX 关闭）。
 3. H-07 长稳：30 min 周期命令 + `free` 采样。
 4. H-02：断电冷启动（需要用户配合断电）。
+5. 异常帧打印：`arm_hardfault` 未显式打印 CFBP/EXC_RETURN 里的出错 PC/LR。

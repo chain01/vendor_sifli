@@ -1,0 +1,10 @@
+#
+# H-09 controlled-fault configuration for the SF32LB57GY LCD board.
+#
+# Same as configs/nsh, plus the "faulttest" builtin that deliberately raises a
+# HardFault so the fault handler output and the reset recovery can be checked.
+# Test-only: do not ship this configuration.
+#
+#include "../nsh/defconfig"
+
+CONFIG_SF32LB57GY_FAULT_TEST=y

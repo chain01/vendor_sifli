@@ -29,4 +29,5 @@ set(SRCS
 
 target_sources(board PRIVATE ${SRCS})
 
+
 target_include_directories(board PRIVATE ${NUTTX_CHIP_ABS_DIR})
