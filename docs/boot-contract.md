@@ -440,7 +440,7 @@ FTAB、引导器、DFU、资源区一律不写。
    - 写入前校验向量（MSP 在 RAM、8 字节对齐、reset 带 Thumb 位、落在 Flash 窗口）；
    - `sftool write_flash --verify` 之后再独立 `read_flash` 回读并逐字节比较，
      打印写入/回读两个 SHA-256。
-2. 恢复：`flash-main.py --image main-0x12200000.bin --yes`
+2. 恢复：`flash-main.py --image main-0x12200000.bin --profile sdk --yes`
    - 把 2 MiB 备份写回同一地址，FTAB 不变，板子即回到 yunet-single-v10。
 3. 任何情况下都可以重新进入 ROM DFU：sftool 通过 RTS/DTR 让 ROM 停在下载模式，
    **不依赖应用镜像是否可启动**（本轮三次读回已经验证了这条通道）。

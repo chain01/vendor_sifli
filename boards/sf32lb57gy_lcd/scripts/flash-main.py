@@ -16,7 +16,7 @@
 # Usage (Windows host, COM port must be free):
 #   flash-main.py --image nuttx.bin                  # dry run, no write
 #   flash-main.py --image nuttx.bin --yes            # write + verify
-#   flash-main.py --image main-0x12200000.bin --yes  # restore the backup
+#   flash-main.py --image main-0x12200000.bin --profile sdk --yes  # restore the backup
 #
 # The write is followed by an independent read-back and a byte comparison;
 # the result is printed as a small evidence block.

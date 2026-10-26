@@ -93,7 +93,7 @@ SF32:M1B nx_start
   要求 `--yes`，随后 `sftool --verify` + 独立回读比对）。
 - 本轮共写入 6 次，每次回读 SHA-256 都与写入值一致。
 - 恢复原厂固件：
-  `flash-main.py --image main-0x12200000.bin --yes`
+  `flash-main.py --image main-0x12200000.bin --profile sdk --yes`
   （备份 SHA-256 `0c84487e646061cb9cb1dd0a9a6948934f1a60e449f77d10552458d36cba4311`）。
 - 对照实验：写回原厂镜像后 RTS 复位，串口完整输出到 `msh />`，证明写入/复位/捕获链路正常。
 
