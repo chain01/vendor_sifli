@@ -5,14 +5,15 @@
 # You can then do "make savedefconfig" to generate a new defconfig file that includes your
 # modifications.
 #
-# SF32LB57GY LCD board, HCPU, flat build, M1A build-wiring configuration.
+# SF32LB57GY LCD board, HCPU, flat build.
 #
-# This configuration intentionally does NOT enable:
-#   - CONFIG_DEV_CONSOLE / CONFIG_STANDARD_SERIAL  (serial lower half is M1C)
-#   - CONFIG_TIMER_ARCH / CONFIG_ARMV8M_SYSTICK    (SysTick clock is M1C)
-#   - CONFIG_DEV_GPIO, LCD, touch, camera, storage
-# Enabling any of those fails the build on purpose (see the chip CMakeLists),
-# so that a half-implemented driver can never be mistaken for a working one.
+# M1C configuration: native USART1 lower half (/dev/console + /dev/ttyS0) and
+# the ARMv8-M SysTick with the clock read back from the board
+# (HCLK = 192 MHz, USART1 clock = 48 MHz).
+#
+# Deliberately still disabled:
+#   - CONFIG_DEV_GPIO, LCD, touch, camera, storage  (no driver yet; enabling
+#     CONFIG_DEV_GPIO fails the build on purpose)
 #
 # ARCH_BOARD / ARCH_CHIP are NOT set here on purpose: those strings have no
 # Kconfig prompt for the custom board/chip case, so a defconfig assignment is
@@ -35,18 +36,20 @@ CONFIG_ARCH_CORTEXM33=y
 CONFIG_ARCH_FPU=y
 CONFIG_ARCH_INTERRUPTSTACK=2048
 CONFIG_ARCH_STACKDUMP=y
+CONFIG_ARMV8M_SYSTICK=y
 CONFIG_BUILTIN=y
 CONFIG_DEBUG_ASSERTIONS=y
 CONFIG_DEBUG_FEATURES=y
 CONFIG_DEBUG_SYMBOLS=y
 CONFIG_DEFAULT_TASK_STACKSIZE=4096
-# CONFIG_DEV_CONSOLE is not set
+CONFIG_DEV_CONSOLE=y
 CONFIG_FS_PROCFS=y
 CONFIG_HAVE_CXX=y
 CONFIG_IDLETHREAD_STACKSIZE=4096
 CONFIG_INIT_ENTRYPOINT="nsh_main"
 CONFIG_INTELHEX_BINARY=y
 CONFIG_NSH_FILEIOSIZE=512
+CONFIG_NSH_ARCHINIT=y
 CONFIG_NSH_READLINE=y
 CONFIG_PREALLOC_TIMERS=4
 CONFIG_RAM_SIZE=131072
@@ -55,12 +58,12 @@ CONFIG_RAW_BINARY=y
 CONFIG_RR_INTERVAL=200
 CONFIG_SCHED_HPWORK=y
 CONFIG_SCHED_HPWORKPRIORITY=192
+CONFIG_STANDARD_SERIAL=y
 CONFIG_START_DAY=26
 CONFIG_START_MONTH=10
 CONFIG_START_YEAR=2026
-# No system tick yet: up_timer_initialize()/SysTick arrive in M1C together
-# with a confirmed reference clock.  CONFIG_SUPPRESS_TIMER_INTS keeps NuttX
-# from calling up_timer_initialize() instead of us providing a fake one.
-CONFIG_SUPPRESS_TIMER_INTS=y
 CONFIG_SYMTAB_ORDEREDBYNAME=y
 CONFIG_SYSTEM_NSH=y
+CONFIG_TIMER=y
+CONFIG_TIMER_ARCH=y
+CONFIG_USEC_PER_TICK=1000

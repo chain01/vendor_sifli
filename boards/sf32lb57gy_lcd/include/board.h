@@ -56,20 +56,38 @@
 
 /* Clocks ********************************************************************
  *
- * The running firmware banner reports HCLK = 240000000 Hz.  It was read from
- * a log, not measured, and it is not yet proven that this is the clock the
- * NuttX build will run at (the bootloader owns PLL/PMU setup in M1A).
- * Do not use these values to program a divider or a tick before M1C.
+ * Measured on the board with the debugger on 2026-10-26, while the kernel was
+ * running:
+ *
+ *   HPSYS_RCC.CSR    = 0x000010a3 -> SEL_SYS = 3 (RCC_SYSCLK_DLL1)
+ *   HPSYS_RCC.DLL1CR = 0x8203ba55 -> EN = 1, STG = 5
+ *                       DLL frequency = STG * 24 MHz + 24 MHz = 144 MHz
+ *                       (SiFli HAL: DLL_STG_STEP 24000000, DLL_MIN_FREQ
+ *                        24000000 - same formula as HAL_RCC_HCPU_GetDLLFreq)
+ *   HPSYS_RCC.CFGR   = 0x00026101 -> HDIV = 1 (HCLK = SysCLK / 1)
+ *                                    PDIV1 = 1
+ *   USART1 BRR       = 0x00000030 at 1000000 8N1
+ *                    -> USART1 kernel clock = baud * BRR = 48 MHz
+ *
+ * HCLK = 144 MHz is confirmed independently by the tick: with a 192000-count
+ * SysTick reload the measured "sleep 1" took 1.40 s, i.e. the real reload
+ * period is 1.333 ms -> 192000 / 1.333 ms = 144 MHz.  The 192 MHz guess came
+ * from a comment in the SDK header and was wrong; the register value wins.
+ *
+ * The 240 MHz in the old firmware banner is what the *application* programs
+ * for itself; it is not what the kernel inherits.
  */
 
-#define BOARD_HCLK_FREQUENCY          240000000
-#define BOARD_HCLK_CONFIRMED          0
+#define BOARD_HCLK_FREQUENCY          144000000
+#define BOARD_HCLK_CONFIRMED          1
+#define BOARD_CONSOLE_CLOCK           48000000
 
 /* SysTick *******************************************************************
  *
- * CONFIG_ARMV8M_SYSTICK / CONFIG_TIMER_ARCH are intentionally left out of the
- * M1A configuration: the chip-side up_timer_initialize() needs a confirmed
- * reference clock.  Enabling them fails the build on purpose.
+ * CONFIG_ARMV8M_SYSTICK + CONFIG_TIMER_ARCH drive the generic ARMv8-M SysTick
+ * lower half with BOARD_HCLK_FREQUENCY.  The tick accuracy is validated
+ * separately (see docs/validation/M1C.md); nothing here reprograms the clock
+ * tree.
  */
 
 #endif /* __VENDOR_SIFLI_BOARDS_SF32LB57GY_LCD_INCLUDE_BOARD_H */

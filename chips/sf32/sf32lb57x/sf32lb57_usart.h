@@ -76,11 +76,41 @@
 #define SF32LB57_USART_CR1_UE       (1 << 0)
 #define SF32LB57_USART_CR1_RE       (1 << 2)
 #define SF32LB57_USART_CR1_TE       (1 << 3)
+#define SF32LB57_USART_CR1_RXNEIE   (1 << 5)
+#define SF32LB57_USART_CR1_TXEIE    (1 << 7)
+#define SF32LB57_USART_CR1_PEIE     (1 << 8)
+#define SF32LB57_USART_CR1_PS       (1 << 9)
+#define SF32LB57_USART_CR1_PCE      (1 << 10)
+#define SF32LB57_USART_CR1_OVER8    (1 << 14)
+#define SF32LB57_USART_CR1_M        (3 << 27)   /* M0/M1: 00 = 8 data bits */
+
+/* CR2 bits (usart.h) */
+
+#define SF32LB57_USART_CR2_STOP     (3 << 12)   /* 00 = 1 stop bit */
+
+/* CR3 bits (usart.h) */
+
+#define SF32LB57_USART_CR3_EIE      (1 << 0)    /* error interrupt enable */
 
 /* ISR bits (usart.h) */
 
-#define SF32LB57_USART_ISR_TXE      (1 << 7)
+#define SF32LB57_USART_ISR_PE       (1 << 0)
+#define SF32LB57_USART_ISR_FE       (1 << 1)
+#define SF32LB57_USART_ISR_NE       (1 << 2)
+#define SF32LB57_USART_ISR_ORE      (1 << 3)
+#define SF32LB57_USART_ISR_IDLE     (1 << 4)
+#define SF32LB57_USART_ISR_RXNE     (1 << 5)
 #define SF32LB57_USART_ISR_TC       (1 << 6)
+#define SF32LB57_USART_ISR_TXE      (1 << 7)
+
+/* ICR bits (usart.h): write one to clear the corresponding ISR flag */
+
+#define SF32LB57_USART_ICR_PECF     (1 << 0)
+#define SF32LB57_USART_ICR_FECF     (1 << 1)
+#define SF32LB57_USART_ICR_NCF      (1 << 2)
+#define SF32LB57_USART_ICR_ORECF    (1 << 3)
+#define SF32LB57_USART_ICR_IDLECF   (1 << 4)
+#define SF32LB57_USART_ICR_TCCF     (1 << 6)
 
 /****************************************************************************
  * Public Types

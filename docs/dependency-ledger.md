@@ -15,7 +15,7 @@
 
 | 检查项 | 结果 | 证据 |
 | --- | --- | --- |
-| `vendor/sifli` 下参与编译的源文件 | 6 个，全部是本仓库新增/板级的显式文件 | `compile_commands.json` |
+| `vendor/sifli` 下参与编译的源文件 | 8 个，全部是本仓库新增/板级的显式文件 | `compile_commands.json` |
 | HAL 目录 glob（`drivers/hal/*.c`） | 无 | `chips/sf32/CMakeLists.txt` |
 | `USE_HAL_DRIVER` 全局宏 | 未定义 | 编译命令行只有 `-DSF32LB57_HCPU=1` |
 | SDK include 路径注入 | 无（仅有 chip 目录与 NuttX 头） | 编译命令行 |
@@ -24,13 +24,15 @@
 | 预编译静态库 | 无 | `boards/sf32lb57gy_lcd/CMakeLists.txt` 不再收集 `libs/` |
 | 未定义符号 | 0 | `nm -u` |
 
-编译进镜像的 6 个源文件：
+编译进镜像的 8 个源文件（6 个 chip + 2 个 board）：
 
 ```
 chips/sf32/sf32_start.c
 chips/sf32/sf32_irq.c
 chips/sf32/sf32_allocateheap.c
 chips/sf32/sf32_lowputc.c
+chips/sf32/sf32_serial.c          (M1C: 原生 USART1 下半部)
+chips/sf32/sf32_timer.c           (M1C: SysTick, 144 MHz)
 boards/sf32lb57gy_lcd/src/sf32lb57gy_boardcheck.c
 boards/sf32lb57gy_lcd/src/sf32lb57gy_bringup.c
 ```
@@ -126,18 +128,26 @@ boards/sf32lb57gy_lcd/src/sf32lb57gy_bringup.c
 
 | 配置 | 触发文件 | 结果 |
 | --- | --- | --- |
-| `CONFIG_DEV_CONSOLE` 或 `CONFIG_STANDARD_SERIAL` | `chips/sf32/sf32_serial_unimplemented.c` | `#error`：串口下半部属 M1C |
-| `CONFIG_TIMER_ARCH` | `chips/sf32/sf32_timer_unimplemented.c` | `#error`：SysTick/`up_timer_initialize` 属 M1C |
-| `CONFIG_DEV_GPIO` | `chips/sf32/sf32_gpio_unimplemented.c` | `#error`：原生 GPIO/pinmux 属 M1C |
+| `CONFIG_DEV_GPIO` | `chips/sf32/sf32_gpio_unimplemented.c` | `#error`：原生 GPIO/pinmux 属 M1D |
 | `CONFIG_ARMV8M_ICACHE` / `CONFIG_ARMV8M_DCACHE` | `chips/sf32/sf32_start.c` | `#error`：cache 属 M1B/M1D |
 | `CONFIG_ARM_MPU` | `chips/sf32/sf32_start.c` | `#error`：MPU 属 M1D |
 | `CONFIG_ARCH_RAMVECTORS` | `chips/sf32/sf32_start.c` | `#error`：未实现 |
 | `CONFIG_BUILD_PROTECTED` / `CONFIG_BUILD_KERNEL` | `sf32_start.c`、`sf32_allocateheap.c` | `#error`：只支持 flat |
 | `CONFIG_MM_REGIONS > 1`、`CONFIG_MM_KERNEL_HEAP` | `sf32_allocateheap.c` | `#error`：只定义一个堆区 |
 
-另外 `boards/sf32lb57gy_lcd/src/sf32lb57gy_bringup.c` 的
-`board_app_initialize()` 返回 `OK` 但**不注册任何设备**，并用 `binfo()` 明确说明
-“M1A 无板级设备”。它不是驱动占位：没有任何 `/dev/*` 被创建，也没有任何 API 假装可用。
+串口和 SysTick 的 `#error` 桩在 M1C 实现后已删除（`sf32_serial.c`、
+`sf32_timer.c` 取代）。`board_app_initialize()` 现在挂载 `/proc`：挂载失败会
+打印错误并返回错误码，不静默成功。
+
+### 5.1 M1C 后仍继承的启动假设
+
+| 项目 | 状态 | 影响 |
+| --- | --- | --- |
+| PA18/PA19 pinmux | 未由 NuttX 配置（实测 pad `0x4F01` = DED_USART1_RXD/TXD，正确） | 若引导器改变引脚配置，控制台会失效；原生 pinmux 驱动列入 M1D |
+| USART1 内核时钟 48 MHz | 读回值，不编程 | 若前级改变时钟，BRR 会错 |
+| MPI2 XIP / PSRAM | 完全由引导器提供 | 本轮不读写 Flash、不使用 PSRAM |
+
+这三项都记录在 `docs/boot-contract.md`，不是代码里的静默桩。
 
 ---
 

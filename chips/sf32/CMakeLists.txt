@@ -29,16 +29,21 @@ set(SRCS
     sf32_lowputc.c
 )
 
-# A configuration that asks for a driver this batch does not implement must
-# fail the build.  These translation units contain a single #error.
+# USART1 console / serial port (M1C).  Needed whenever a console or the
+# standard serial driver is configured.
 
 if(CONFIG_DEV_CONSOLE OR CONFIG_STANDARD_SERIAL)
-  list(APPEND SRCS sf32_serial_unimplemented.c)
+  list(APPEND SRCS sf32_serial.c)
 endif()
 
+# System tick: generic ARMv8-M SysTick with the measured core clock.
+
 if(CONFIG_TIMER_ARCH)
-  list(APPEND SRCS sf32_timer_unimplemented.c)
+  list(APPEND SRCS sf32_timer.c)
 endif()
+
+# A configuration that asks for a driver this batch does not implement yet
+# must fail the build.  This translation unit contains a single #error.
 
 if(CONFIG_DEV_GPIO)
   list(APPEND SRCS sf32_gpio_unimplemented.c)

@@ -43,7 +43,9 @@
 #include <nuttx/config.h>
 
 #include <stdint.h>
+#include <errno.h>
 #include <syslog.h>
+#include <sys/mount.h>
 
 #include <nuttx/board.h>
 
@@ -62,22 +64,33 @@
  *   arg - Unused on this board.
  *
  * Returned Value:
- *   Zero (OK).  Nothing is registered yet and that is the intended M1A
- *   behaviour.
+ *   Zero (OK) on success; a negated errno value if a mandatory board
+ *   initialization step failed.
  *
  ****************************************************************************/
 
 int board_app_initialize(uintptr_t arg)
 {
   UNUSED(arg);
+  int ret;
 
-  /* syslog(), not binfo(): this line must appear even without
-   * CONFIG_DEBUG_INFO.  It is the marker that proves the whole start path
-   * (reset -> data -> nx_start -> bringup) completed on real hardware.
+  /* Mount procfs so that ps/free can read /proc.  This is the only
+   * filesystem the first port needs; if it fails, say so instead of letting
+   * ps/free fail later with a confusing error.
    */
 
-  syslog(LOG_INFO, "SF32:M1B board_app_initialize reached"
-                   " (no devices registered yet)\n");
+#ifdef CONFIG_FS_PROCFS
+  ret = mount(NULL, "/proc", "procfs", 0, NULL);
+  if (ret < 0)
+    {
+      syslog(LOG_ERR, "SF32: procfs mount failed: %d\n", errno);
+      return ret;
+    }
+
+  syslog(LOG_INFO, "SF32:M1C board_app_initialize reached, /proc mounted\n");
+#else
+  syslog(LOG_INFO, "SF32: board_app_initialize reached (no procfs)\n");
+#endif
 
   return OK;
 }

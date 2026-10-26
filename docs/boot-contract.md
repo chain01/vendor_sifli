@@ -37,17 +37,18 @@ UART 与恢复路径，并区分**已经实测**、**本板配置快照**、**�
 | 初始 MSP（NuttX） | `0x20003c60`（`_ebss` 之后 4 KiB IDLE 栈顶），8 字节对齐 | 静态核对通过 |
 | HCPU 安全态 | 未确认（efuse SECEN 未读；但 FTAB 无公钥/签名，实践上按非安全启动使用） | 未确认 |
 | HCLK | 固件日志报告 240 MHz（由应用自己设置）；**进入 NuttX 时不是 240 MHz** | 实测（日志）+ 源码 |
-| USART1 内核时钟 | 未确认；本轮不写 BRR | 未确认 |
+| USART1 内核时钟 | **48 MHz**（`BRR=0x30` @ 1 Mbaud，运行中读回）；驱动自己写 BRR | **实测** |
 | SysTick 进入应用时的状态 | 未确认；本轮入口显式关闭 | 未确认 |
 | HCPU 可用 RAM | ptab 声明到 `0x2006fc00`，但引导器镜像占用 `0x20020000` 起 | **实板读回** |
 | NuttX RAM 窗口 | **`0x20000000..0x20020000`（128 KiB）** | 本轮设计（受上一条约束） |
 | 栈限寄存器（MSPLIM） | 引导器移交时 `0x20040000`；必须在首条压栈前清零 | **实板调试** |
 | 首次上板前的 Flash 备份 | **已完成**（FTAB / 引导器 / main + SHA-256） | **实板读回** |
 | NuttX 实板启动 | **已到 `up_idle`**，3/3 复位一致，无 fault | **实板运行** |
+| NuttX + NSH | **已进入 `nsh>`**：`uname/free/ps/echo/sleep` 全部可用，60 s tick 误差 0.1% | **实板运行** |
 
-**一句话**：引导链、镜像协议、备份与恢复路径都已闭合；NuttX 已在实板上启动到
-`up_idle`（3/3 复位一致，无 fault），但还**没有** tick、`/dev/console` 和 NSH 交互
-（M1C 范围）。
+**一句话**：引导链、镜像协议、备份与恢复路径都已闭合；NuttX 已在实板上运行到
+`nsh>` 提示符，命令、`ps`、`free`、SysTick 精度都实测通过。当前主要边界是
+**1 Mbaud 连续背靠背接收会溢出**（USART 无 RX FIFO，见第 8.1 节）和 pinmux 仍继承引导器。
 
 ### 1.1 备份（2026-10-26，只读）
 
@@ -295,16 +296,21 @@ RAM 窗口不越过 `0x20020000`（引导器镜像起点）。板级 `_Static_as
 | 项目 | 现状 | 级别 |
 | --- | --- | --- |
 | HCLK（现有固件运行时） | 应用横幅打印 240000000 Hz；由**应用自己**配置 | 实测（日志） |
-| HCLK（进入 NuttX 时） | 引导器只把 sysclk 切到 HXT48（48 MHz），随后 `run_img` 跳到应用；应用的 240 MHz 由应用自己设置 | SDK 源码 + 推断 |
+| **HCLK（NuttX 运行时）** | **144 MHz**：`CSR.SEL_SYS=3`（DLL1）、`DLL1CR.STG=5` → `5×24+24`、`CFGR.HDIV=1` | **实测（寄存器 + tick）** |
 | **USART1 内核时钟** | **48 MHz**（实板读数：`BRR = 0x30`，1 Mbaud，过采样 16 → fck = 1e6 × 48） | **实测（寄存器）** |
 | HXT / RC / PLL | 由 ROM/引导器配置；本板无读数 | 未确认 |
 | PMU / LDO 电压 | 同上；J-Link 读到 VTref = 3.309 V（板级供电正常） | 部分实测 |
 | MPI2 XIP 时钟与 Flash wait states | 由引导器配置；NuttX 未触碰 | 未确认 |
-| SysTick 参考时钟 | 未启用（`CONFIG_SUPPRESS_TIMER_INTS=y`） | 本轮设计 |
+| SysTick 参考时钟 | HCLK = 144 MHz，`CLK_TCK = 1000`，60 s 实测误差 0.1% | **实测** |
 
 **重要**：不要假设 NuttX 启动时 HCLK = 240 MHz。引导器正常启动路径在
 `HAL_RCC_HCPU_ClockSelect(RCC_CLK_MOD_SYS, RCC_SYSCLK_HXT48)` 之后才跳转，
 240 MHz 是原应用自己配置的。
+
+`DLL1` 的名字容易误解：SDK 头文件里的 192 MHz 是 DLL 上限/常量，而本板
+`DLL1CR.STG = 5` 实际配置为 **144 MHz**。用注释里的 192 MHz 会让 tick 慢 33%
+（`sleep 1` 实测 1.40 s）；用 144 MHz 后 `sleep 60` 实测 60.07 s。
+**寄存器值优先于注释。**
 
 USART1 的 48 MHz 是从**运行中的分频器**反推的（`CR1=0x1000000d`、`BRR=0x30`），
 比“HCLK 是多少”更可靠；M1C 可以直接用它算 BRR，并在板上用回环验证。
@@ -329,7 +335,7 @@ M1C 需要的输入：USART1 的 kernel clock 来源与实测频率、SysTick �
 | 保留编号处理 | 初始化时关闭并清 pending，不安装处理函数 | `sf32_irq.c` |
 | 系统异常 | 仅一套实现：ARMv8-M 通用向量 + NuttX `arm_doirq` | 静态核对 |
 | PendSV | 最低优先级 0xe0；`CONFIG_DEBUG_FEATURES` 下收到即 PANIC | `sf32_irq.c` |
-| SysTick | **当前未启用**；入口显式关闭遗留 tick | `sf32_start.c` |
+| SysTick | **已由 NuttX 独占**：HCLK 144 MHz，`CLK_TCK=1000`，入口先关闭遗留 tick 再交给通用驱动 | `sf32_timer.c` + `arm_systick.c` |
 | PRIMASK/BASEPRI | 入口 `cpsid i` + `msr basepri,#0` | `sf32_start.c` |
 | NVIC pending | 初始化时全部清除 | `sf32_irq.c` |
 
@@ -337,6 +343,11 @@ M1C 需要的输入：USART1 的 kernel clock 来源与实测频率、SysTick �
 `up_timer_initialize()`，从而**不需要**在 M1A 里放一个空的 SysTick 桩。
 配套的 `sf32_timer_unimplemented.c` 保证任何人一旦打开 `CONFIG_TIMER_ARCH`
 就会得到编译错误，而不是一个不跳的 tick。
+
+> **M1C 更新**：tick 已经实现（`sf32_timer.c`），`CONFIG_SUPPRESS_TIMER_INTS`
+> 已移除，上面那段“显式失败”的桩文件也一并删除。SysTick 由
+> `systick_initialize(true, 144 MHz, -1)` 独占，`CLK_TCK = 1000`，
+> 60 s 实测误差 0.1%（见 `docs/validation/M1C.md`）。
 
 ### 尚未确认
 
@@ -354,17 +365,38 @@ M1C 需要的输入：USART1 的 kernel clock 来源与实测频率、SysTick �
 | 参数 | 1000000 8N1，无流控 | 实测（COM33 日志） |
 | 复位方式 | RTS=True → 200 ms → RTS=False | 实测（COM33） |
 | USART1 基址 | `0x50084000` | SDK 源码 `register.h` |
-| 内核时钟 / BRR | 未确认；本轮**不写** | 未确认 |
+| 内核时钟 / BRR | 48 MHz；驱动按 `BRR = fck/baud` 计算（1 Mbaud → `0x30`） | **实测** |
+| PA18/PA19 pad | `0x4F01`：FSEL=1（DED_USART1_RXD/TXD）、上拉、输入使能 | **实测（寄存器）** |
 
-本轮只提供 **轮询、只发、有限等待**的 `up_putc()` / `arm_lowputc()`：
+**M1C 起**：`chips/sf32/sf32_serial.c` 是真正的原生下半部——自己配置
+`CR1.M/PCE/PS`、`CR2.STOP`、`BRR`，RX 中断 + 错误中断（`CR3.EIE`），
+注册 `/dev/console` 与 `/dev/ttyS0`。
 
-- 不写 `CR1`、不写 `BRR`、不配置 pinmux、不接管时钟；
-- 若 `CR1.UE|CR1.TE` 未置位（即前级没有把 USART1 留在可用状态），**直接丢弃该字符**；
-- `TXE`/`TC` 等待都有上限（默认 200000 次读），超时即返回，不会死等。
+仍**未**自己拥有的两项：
 
-因此“能构建出会往 UART 写字的镜像”**不等于**“串口输出正确”。
-真正的串口下半部（中断收发、错误处理、BRR）是 M1C，`sf32_serial_unimplemented.c`
-保证在它实现之前 `CONFIG_DEV_CONSOLE` / `CONFIG_STANDARD_SERIAL` 会让构建失败。
+- **pinmux**：PA18/PA19 仍是引导器配置（实测 `0x4F01` 正确）。原生 pinmux
+  驱动列入 M1D；这是“继承的假设”，不是静默桩。
+- **USART 时钟**：48 MHz 是读回来的，不由本驱动编程。
+
+`up_putc()` 保留为 PANIC / 早期路径的轮询出口（有限等待、失败即丢弃）。
+
+### 8.1 1 Mbaud 连续接收的限制（实测）
+
+SF32LB57 的 USART **只有单字节 RDR，没有硬件 FIFO**。NuttX tty 层在处理一个
+字符时会关闭 RX 中断做回显/行编辑，这段时间长于 1 Mbaud 下的 10 µs 字符间隔，
+所以**背靠背连续输入会溢出丢字节**：
+
+| 输入 | 结果 |
+| --- | --- |
+| 一次写 9 字节 | `rxbytes=1, ore=1` |
+| 每批 2 字节 | 每批 `rxbytes=1, ore=1` |
+| 字符间隔 ≥1 ms | 全部收到，`ore=0` |
+
+人工输入和按间隔发送的自动化都没有问题；粘贴长行会丢字节。
+驱动内置计数器 `g_sf32_usart1_rxbytes/ore/fe/ne/pe` 常驻 `.bss`，
+可用调试器读取（H-06 的“溢出可观察”基础）。
+按验收文档要求，M1C **不用 DMA 掩盖**；若要 1 Mbaud 连续无丢，需要 RX DMA
+或调整 tty 回显期间的中断策略，二者单独评审。
 
 ---
 

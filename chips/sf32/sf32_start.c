@@ -178,6 +178,14 @@ void __start(void)
   arm_fpuconfig();
 #endif
 
+  /* Bring the console port up before the driver is registered, so that the
+   * boot markers and any later kernel message use the real line settings.
+   */
+
+#ifdef USE_EARLYSERIALINIT
+  arm_earlyserialinit();
+#endif
+
   /* Boot stage markers on the early polled console.  They are the only
    * runtime evidence available before NuttX has a console device, and they
    * are what M1B acceptance asks for ("实板启动阶段标记").  They cost a few

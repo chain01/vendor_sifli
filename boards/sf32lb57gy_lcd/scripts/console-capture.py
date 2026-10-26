@@ -36,6 +36,18 @@ def main():
     ap.add_argument("--reset", action="store_true",
                     help="perform the RTS reset before capturing")
     ap.add_argument("--reset-delay", type=float, default=0.2)
+    ap.add_argument("--settle", type=float, default=2.0,
+                    help="seconds to capture before the first command")
+    ap.add_argument("--cmd", action="append", default=[],
+                    help="command to send (repeatable); '\\r' is appended")
+    ap.add_argument("--cmd-gap", type=float, default=1.0,
+                    help="seconds to wait after each command")
+    ap.add_argument("--char-delay", type=float, default=0.0,
+                    help="seconds between characters of a command (0 = send "
+                         "the whole line at once).  The SF32LB57 USART has a "
+                         "single-byte receive register and no FIFO, so "
+                         "back-to-back input at 1 Mbaud can overrun; a small "
+                         "delay makes automated typing reliable.")
     args = ap.parse_args()
 
     out = Path(args.out)
@@ -58,11 +70,34 @@ def main():
             time.sleep(0.05)
 
         raw = bytearray()
-        deadline = time.time() + args.seconds
-        while time.time() < deadline:
-            chunk = dev.read(4096)
-            if chunk:
-                raw.extend(chunk)
+
+        def drain(seconds):
+            deadline = time.time() + seconds
+            while time.time() < deadline:
+                chunk = dev.read(4096)
+                if chunk:
+                    raw.extend(chunk)
+
+        # Let the board boot (and show its prompt) before typing at it.
+
+        drain(max(args.settle, 0.0))
+
+        for command in args.cmd:
+            line = (command + "\r").encode("ascii")
+            if args.char_delay > 0:
+                for byte in line:
+                    dev.write(bytes([byte]))
+                    dev.flush()
+                    time.sleep(args.char_delay)
+            else:
+                dev.write(line)
+                dev.flush()
+            drain(max(args.cmd_gap, 0.1))
+
+        # Trailing capture window.
+
+        remaining = args.seconds - (args.settle + args.cmd_gap * len(args.cmd))
+        drain(max(remaining, 0.5))
 
         out.write_bytes(bytes(raw))
     finally:
@@ -70,6 +105,7 @@ def main():
 
     print("port      : %s @ %d 8N1" % (args.port, args.baud))
     print("reset     : %s" % ("RTS pulse" if args.reset else "none"))
+    print("commands  : %s" % (", ".join(args.cmd) if args.cmd else "none"))
     print("bytes     : %d" % len(raw))
     print("log       : %s" % out)
     if raw:
