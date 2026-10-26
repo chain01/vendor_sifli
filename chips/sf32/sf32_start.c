@@ -158,6 +158,14 @@ void __start(void)
   arm_fpuconfig();
 #endif
 
+  /* Boot stage markers on the early polled console.  They are the only
+   * runtime evidence available before NuttX has a console device, and they
+   * are what M1B acceptance asks for ("实板启动阶段标记").  They cost a few
+   * microseconds at 1 Mbaud and do not touch any global state.
+   */
+
+  arm_lowputs("\r\nSF32:M1B entry\r\n");
+
   /* Clear .bss */
 
 #ifndef CONFIG_ARCH_SKIP_ZERO_BSS
@@ -189,10 +197,14 @@ void __start(void)
 
   UP_MB();
 
+  arm_lowputs("SF32:M1B data ready\r\n");
+
   /* Hand over to the common NuttX start logic.  nx_start() initialises the
    * interrupt system (up_irqinitialize), the heap and the scheduler, and it
    * enables interrupts only when the system is ready.
    */
+
+  arm_lowputs("SF32:M1B nx_start\r\n");
 
   nx_start();
 

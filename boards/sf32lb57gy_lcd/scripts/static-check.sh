@@ -35,7 +35,10 @@ SIZE=arm-none-eabi-size
 IMAGE_BASE=$((0x12200000))
 IMAGE_LIMIT=$((0x12400000))
 RAM_BASE=$((0x20000000))
-RAM_LIMIT=$((0x20040000))
+# End of the NuttX RAM window: HPSYS RAM0 only.  The SFBL bootloader image is
+# loaded at 0x20020000 (ftab[3].xip_base read back from the board), so the
+# heap must never reach it.
+RAM_LIMIT=$((0x20020000))
 IDLE_STACK_MIN=1024
 
 fail=0

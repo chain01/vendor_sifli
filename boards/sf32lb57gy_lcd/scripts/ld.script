@@ -22,14 +22,18 @@
  *
  * flash (XIP through MPI2 / QSPI2):
  *   0x12200000  start of the "main" partition, 2 MiB  (ptab / flash.json)
- * sram (HPSYS RAM0 + RAM1):
- *   0x20000000  256 KiB conservative first-round window
- *   0x20040000  end of window; HPSYS RAM2 stays reserved (bootloader patch,
- *               ACPU reservation and IPC mailbox live above this point)
+ * sram (HPSYS RAM0 only):
+ *   0x20000000  128 KiB
+ *   0x20020000  end of window: the SFBL bootloader image is loaded there
+ *               (ftab[3].xip_base read back from the board), so the NuttX
+ *               heap must stop before it.  ROM patch code (0x20050000), the
+ *               ACPU reservation (0x2006fc00) and the IPC mailbox
+ *               (0x2007f800) are further away but also off limits.
  *
- * The image start address is a CANDIDATE taken from the existing firmware
- * flash configuration.  It is not yet validated against the FTAB/secure-boot
- * contract of this board; see docs/boot-contract.md before any write.
+ * The image start address is no longer a guess: ftab[4] read back from the
+ * board is base=0x12200000, xip_base=0x12200000, size=0x00200000, and the
+ * HCPU image flags are 0x0002 (AUTO, not encrypted, no signature key).
+ * See docs/boot-contract.md and evidence/hw-backup-20261026/.
  *
  * This file is preprocessed by the NuttX CMake build, so CONFIG_* values and
  * the linker ASSERT()s below take effect at build time.
@@ -40,7 +44,7 @@
 MEMORY
 {
   flash (rx)  : ORIGIN = 0x12200000, LENGTH = 0x00200000
-  sram  (rwx) : ORIGIN = 0x20000000, LENGTH = 0x00040000
+  sram  (rwx) : ORIGIN = 0x20000000, LENGTH = 0x00020000
 }
 
 OUTPUT_ARCH(arm)
@@ -204,9 +208,10 @@ ASSERT((ORIGIN(sram) + LENGTH(sram)) -
        (_ebss + CONFIG_IDLETHREAD_STACKSIZE) >= 0x8000,
        "less than 32 KiB of heap left; reduce static RAM usage")
 
-/* The conservative RAM window must stay below HPSYS RAM2, the ACPU region and
- * the IPC mailbox (0x20040000 / 0x2006fc00 / 0x2007f800).
+/* The conservative RAM window must stay below HPSYS RAM1, where the SFBL
+ * bootloader image is loaded (ftab[3].xip_base = 0x20020000), and therefore
+ * also below the ROM patch / ACPU / mailbox reservations.
  */
 
-ASSERT(ORIGIN(sram) + LENGTH(sram) <= 0x20040000,
-       "NuttX RAM window overlaps HPSYS RAM2 / ACPU / mailbox reservations")
+ASSERT(ORIGIN(sram) + LENGTH(sram) <= 0x20020000,
+       "NuttX RAM window overlaps the SFBL bootloader image at 0x20020000")

@@ -43,7 +43,7 @@
 #include <nuttx/config.h>
 
 #include <stdint.h>
-#include <debug.h>
+#include <syslog.h>
 
 #include <nuttx/board.h>
 
@@ -71,8 +71,13 @@ int board_app_initialize(uintptr_t arg)
 {
   UNUSED(arg);
 
-  binfo("SF32LB57GY LCD: M1A build, no board devices registered "
-        "(console/UART/SysTick are implemented in M1C)\n");
+  /* syslog(), not binfo(): this line must appear even without
+   * CONFIG_DEBUG_INFO.  It is the marker that proves the whole start path
+   * (reset -> data -> nx_start -> bringup) completed on real hardware.
+   */
+
+  syslog(LOG_INFO, "SF32:M1B board_app_initialize reached"
+                   " (no devices registered yet)\n");
 
   return OK;
 }

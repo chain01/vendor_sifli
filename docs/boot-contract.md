@@ -17,24 +17,46 @@ UART 与恢复路径，并区分**已经实测**、**本板配置快照**、**�
 
 ## 1. 结论摘要
 
+> **2026-10-26 更新**：以下标 `实板读回` 的项目，已经用 sftool 经 ROM DFU 从板上读出并校验，
+> 证据在**工作区** `evidence/hw-backup-20261026/`（含 FTAB / 引导器 / main 三块备份与
+> SHA-256）；控制仓库 `evidence/hw-backup-20261026/` 只保留哈希与解码文本。
+> 这关闭了 M0-02 中“镜像协议未知”的部分；仍未完成的是“写后恢复演练”。
+
 | 项目 | 结论 | 级别 |
 | --- | --- | --- |
-| 应用候选装载地址 | `0x12200000`，2 MiB 分区 | 配置快照 |
-| 镜像形态 | 原始二进制，向量表在镜像偏移 0 | 配置快照 + 推断 |
-| FTAB 是否必须一起更新 | 必须（引导器从 FTAB 取 base/xip_base/length） | 推断（源码） |
+| 应用装载地址 | `0x12200000`，2 MiB 分区，`base == xip_base`（原地 XIP） | **实板读回** |
+| 镜像形态 | 原始二进制，向量表在镜像偏移 0 | **实板读回** |
+| FTAB 表项字段 | magic `0x53454346`；`ftab[4]` base/xip/size 与 ptab 一致 | **实板读回** |
+| 镜像加密 / 签名 | `imgs[2].flags = 0x0002`（AUTO，非 ENC）；`key`/`sig`/`sig_pub_key` 全 0 | **实板读回** |
+| FTAB 是否必须一起更新 | **不必**（原地 XIP、无 ENC/签名；`length` 只影响 alias 长度） | **实板读回 + 源码** |
 | 引导器跳转约定 | `LDR SP,[dest]; LDR PC,[dest+4]`，不设 VTOR、不清 SysTick | SDK 源码 |
-| 本板引导器是否就是该源码版本 | 未确认 | 未确认 |
-| 向量表地址/对齐 | `0x12200000`，512 字节对齐（122 项 = 488 字节） | 本文件设置，静态核对通过 |
-| 初始 MSP | `0x20003c60`（`_ebss` 之后 4 KiB IDLE 栈顶），8 字节对齐 | 静态核对通过 |
-| HCPU 安全/非安全态 | 未确认 | 未确认 |
-| HCLK | 固件日志报告 240 MHz，未用仪器测量 | 实测（日志） |
+| 引导器运行位置 | 由 `0x12010000` 复制到 **RAM `0x20020000`** 执行（长 `0x9728`） | **实板读回** |
+| ROM patch | `0x10010000` → RAM `0x20050000`，64 KiB | **实板读回** |
+| 本板引导器是否就是该源码版本 | 行为一致（FTAB 布局、run_img 路径），版本串未读到 | 推断加强 |
+| 向量表地址/对齐 | `0x12200000`，512 字节对齐（122 项 = 488 字节） | 静态核对通过 |
+| 初始 MSP（NuttX） | `0x20003c60`（`_ebss` 之后 4 KiB IDLE 栈顶），8 字节对齐 | 静态核对通过 |
+| HCPU 安全态 | 未确认（efuse SECEN 未读；但 FTAB 无公钥/签名，实践上按非安全启动使用） | 未确认 |
+| HCLK | 固件日志报告 240 MHz（由应用自己设置）；**进入 NuttX 时不是 240 MHz** | 实测（日志）+ 源码 |
 | USART1 内核时钟 | 未确认；本轮不写 BRR | 未确认 |
 | SysTick 进入应用时的状态 | 未确认；本轮入口显式关闭 | 未确认 |
-| HCPU 可用 RAM | `0x20000000..0x2006fc00`（ptab），本轮只用前 256 KiB | 配置快照 |
-| 首次上板前的 Flash 备份 | **未完成** | 未确认 |
+| HCPU 可用 RAM | ptab 声明到 `0x2006fc00`，但引导器镜像占用 `0x20020000` 起 | **实板读回** |
+| NuttX RAM 窗口 | **`0x20000000..0x20020000`（128 KiB）** | 本轮设计（受上一条约束） |
+| 首次上板前的 Flash 备份 | **已完成**（FTAB / 引导器 / main + SHA-256） | **实板读回** |
 
-**一句话**：构建契约已经静态闭合，**上板契约仍未闭合**。镜像可以构建、可以静态核对，
-但还不能安全写入 Flash。
+**一句话**：契约已闭合到“可以安全地只写 `main` 分区并随时恢复”的程度；NuttX 尚未在实板上运行。
+
+### 1.1 备份（2026-10-26，只读）
+
+| 区域 | 文件 | 大小 | SHA-256 |
+| --- | --- | --- | --- |
+| FTAB `0x12000000` | `ftab-0x12000000.bin` | 64 KiB | `4008c881c96ce7303f24829b425261eb4b2f277db12d2af767341301b7efb29e` |
+| 引导器 `0x12010000` | `bootloader-0x12010000.bin` | 64 KiB | `cca3e4155c6ee513d44e7994cf66962aca1ea06b37045c09af620ff4b6255d30` |
+| 现有 main `0x12200000` | `main-0x12200000.bin` | 2 MiB | `0c84487e646061cb9cb1dd0a9a6948934f1a60e449f77d10552458d36cba4311` |
+
+读出方式：`sftool 0.2.5 read_flash`，COM33，ROM DFU，`--after soft_reset`。全程只读，
+未擦写任何区域；板子读完后正常回到原固件。
+
+现有 main 的向量：[0] = `0x20002000`（MSP），[1] = `0x1220830d`（Thumb，落在窗口内）。
 
 ---
 
@@ -61,12 +83,16 @@ UART 与恢复路径，并区分**已经实测**、**本板配置快照**、**�
 
 ### 2.1 尚未确认
 
-1. 板上实际引导器（`0x12010000`）的版本与 `d0a932f8` 的 `example/boot_loader` 是否一致。
-2. ROM 到 SFBL 之间是否还有一次性校验（FTAB magic / 签名）之后才跳到 main。
-3. 本板是否启用了 Secure Boot / 镜像加密（`DFU_FLAG_ENC`）。
-4. `ftab[HCPU].base` 与 `xip_base` 是否都等于 `0x12200000`（也可能 base 是物理地址、xip_base 是别名）。
+1. 板上引导器（`0x12010000`）的版本串；行为已与 `d0a932f8` 的 bootloader 源码一致
+   （FTAB 布局、`run_img` 语义、镜像原地 XIP 都吻合），但没有读到版本信息。
+2. ROM 到 SFBL 之间是否还有一次性校验（FTAB magic 已确认存在；CRC 未发现）。
+3. efuse `SECEN`/`SSEN` 的实际位值（未读 efuse）。**实践上**：FTAB 里没有任何公钥或签名，
+   镜像 `flags` 也不带 `ENC`，所以按“无加密、无签名校验”处理。
+4. `ftab[4].length` 是否被引导器用于除 alias 长度以外的用途（源码里只看到 alias）。
+5. 引导器在 `0x20020000` 的 RAM 副本在应用运行期间是否仍然需要。
 
-**这些必须在 M1B 之前通过读出 `0x12000000..0x12002000` 与 `0x12200000` 头部来确认。**
+**已通过 2026-10-26 读回关闭的项**：应用地址、镜像形态、FTAB 表项字段、
+加密/签名状态、引导器运行位置、ROM patch 位置。
 
 ---
 
@@ -86,45 +112,46 @@ UART 与恢复路径，并区分**已经实测**、**本板配置快照**、**�
 
 **`0x12020000` 在本板是 DFU，不是应用入口。** 通用 SDK 示例的默认地址不能用于本板。
 
-### 3.2 FTAB 结构（SDK 源码 + 计算，未读回验证）
+### 3.2 FTAB 内容（实板读回，2026-10-26）
 
-来源：`references/SiFli-SDK/middleware/dfu/dfu.h`
+读出 `0x12000000..0x12010000` 后用 `boards/sf32lb57gy_lcd/scripts/decode-ftab.py` 解码：
 
-```c
-struct sec_configuration {
-    uint32_t magic;                      /* +0x0000, SEC_CONFIG_MAGIC = 0x53454346 */
-    struct flash_table ftab[16];         /* +0x0004, 16 x 16 B = 0x100 */
-    uint8_t sig_pub_key[294];            /* +0x0104 */
-    uint8_t padding[32];
-    uint8_t reserved[...];               /* 对齐到 0x1000 */
-    struct image_header_enc imgs[14];    /* +0x1000, 每项 = sizeof(image_header_enc) */
-    struct image_header_enc *running_imgs[4];
-};
+| 索引 | 槽位 | base | size | xip_base | flags |
+| --- | --- | --- | --- | --- | --- |
+| 0 | （flash 配置） | `0x12000000` | `0x00008000` | `0` | 0 |
+| 1 | （flash 配置） | `0x12008000` | `0x00002000` | `0` | 0 |
+| 3 | BL（引导器） | `0x12010000` | `0x00010000` | **`0x20020000`** | 0 |
+| 4 | **HCPU main** | **`0x12200000`** | **`0x00200000`** | **`0x12200000`** | 0 |
+| 5 | BOOT（ROM patch） | `0x10010000` | `0x00010000` | `0x20050000` | 0 |
+| 7 | BOOT2 | `0x12010000` | `0x00010000` | `0x20020000` | 0 |
+| 8 | HCPU2 | `0x12200000` | `0x00200000` | `0x12200000` | 0 |
+| 9 | （patch 的 RAM 别名） | `0x20050000` | `0x00010000` | `0x20050000` | 0 |
 
-struct flash_table  { uint32_t base, size, xip_base, flags; };
-struct image_header_enc {
-    uint32_t length; uint16_t blksize; uint16_t flags;
-    uint8_t key[32]; uint8_t sig[256]; uint8_t ver[20];
-    uint8_t reserved[256 - 32 - 8 - 20];   /* = 196 */
-};                                          /* 合计 512 B */
-```
+镜像表 `imgs[]`（`image_header_enc`，512 B/项，`+0x1000`）：
 
-推导（`推断`，M1B 需读回核对）：
+| 索引 | 槽位 | length | blksize | flags | key/sig |
+| --- | --- | --- | --- | --- | --- |
+| 1 | BL | `0x00009728` | `0x0200` | `0x0002` AUTO | 全 0 |
+| 2 | **HCPU main** | **`0x000e6eb4`**（945 032 B） | `0x0200` | **`0x0002` AUTO** | 全 0 |
+| 6 | HCPU2 | `0x000e6eb4` | `0x0200` | `0x0002` AUTO | 全 0 |
 
-- `sizeof(image_header_enc)` = 512 B（`DFU_SIG_SIZE` = 256）。
-- HCPU 镜像索引 = `DFU_FLASH_IMG_HCPU(4) - DFU_FLASH_IMG_LCPU(2)` = 2，
-  所以 HCPU 表项在 `FLASH_TABLE_START + 0x1000 + 2*512 = 0x12001400`。
-- `sec_configuration` 实际占用约 0x2C10，远小于 64 KiB 的 FTAB 分区。
+其它：`magic = 0x53454346`（`SEC_CONFIG_MAGIC`）；`sig_pub_key[294]` 全 0；
+`padding[32]` 全 0；`running_imgs` = `[0xffffffff, 0x12001200, 0x12001400, 0xffffffff]`。
+
+**结论**：
+
+1. `base == xip_base` → HCPU 镜像**原地 XIP**，引导器不做拷贝、不做解密。
+2. `flags = 0x0002`（`DFU_FLAG_AUTO`）→ **不是 `DFU_FLAG_ENC`**，镜像体是明文。
+3. 公钥、密钥、签名全为 0 → 该板当前**没有配置签名校验**。
+4. 因此替换 `main` 时**不需要**改 FTAB；`imgs[2].length` 只影响
+   `rt_flash_set_alias()` 覆盖的长度（源码路径），当镜像比原 945 KB 短时覆盖更多是安全的。
 
 ### 3.3 对 NuttX 的含义
 
-- 引导器只按 FTAB 的 `base/xip_base` 和 `imgs[].length` 决定跳到哪里、跳多长。
-  因此**只写 main、不更新 FTAB 的 length（和启用安全启动时的 sig）是不完整的更新**。
-- `image_header_enc.flags` 若带 `DFU_FLAG_ENC`，main 的内容是密文，
-  NuttX 镜像必须以明文写入并由 FTAB 描述加密属性，或保持该标志关闭。
-  本轮**无法判断**本板属于哪种情况。
-- 现有 `flash_board.py` 只写 main + ftab，说明该流程的上游工具会重新生成 ftab。
-  本仓库没有重新生成 ftab 的能力，**所以本轮的 nuttx.bin 不能被直接送入旧烧录脚本**。
+- 只写 `0x12200000` 起的 main 分区即可被引导器按原表项启动，无需重生成 FTAB。
+- 写入区域必须严格限制在 `0x12200000..0x12400000` 内；本轮镜像约 190 KB。
+- 恢复 = 把 `main-0x12200000.bin`（2 MiB 备份）写回同一地址，FTAB 不动。
+- ROM DFU（sftool 使用的通道）独立于应用镜像，**即使新镜像不启动也能重新进入 DFU 恢复**。
 
 ---
 
@@ -185,17 +212,23 @@ void run_img(uint8_t *dest) {
 | bootloader patch data | `0x20060000..0x20070000` | `mem_map.h` |
 | PSRAM | `0x60000000`，16 MiB | `ptab.json` / `mem_map.h` |
 
-### 5.2 本轮 NuttX 只用前 256 KiB
+### 5.2 NuttX 只用 RAM0（128 KiB）
 
-`ld.script` 的 `sram` = `0x20000000` + `0x40000`；`up_allocate_heap()` 的上界同样是
-`0x20040000`。**有意不使用 RAM2**，原因：
+`ld.script` 的 `sram` = `0x20000000` + `0x20000`；`up_allocate_heap()` 的上界同样是
+`0x20020000`。这不是保守猜测，而是被实板读回的数据强制出来的：
 
-- `mem_map.h` 把 `0x20050000..0x20070000` 用作 ROM 引导器 patch 的 code/data；
-  应用运行期间这块是否仍然有效**未确认**，贸然当堆使用可能直接破坏引导器。
-- RAM2 与 ACPU 预留、mailbox 相邻，本轮没有任何证据说明 ACPU 不会启动。
+- `ftab[3].xip_base = 0x20020000`，`imgs[1].length = 0x9728` → **引导器镜像在
+  RAM `0x20020000..0x20029728` 运行**。应用把堆长到这里就会覆盖引导器。
+- `ftab[5]`：ROM patch 从 `0x10010000` 载入到 `0x20050000`（64 KiB），以及
+  `ftab[9]` 的 `0x20050000` 别名，说明 patch 常驻 RAM2 前部。
+- `0x2006fc00` 起是 ACPU 预留，`0x2007f800` 是 IPC mailbox。
 
-代价是可用堆从约 430 KiB 降到约 240 KiB（实测布局：heap `0x20003c60..0x20040000`）。
-这是**保守取舍，不是硬件限制**；确认 patch 与 ACPU 后可以扩到 `0x2006fc00`。
+RAM0 属于应用：现有固件自己的向量[0] MSP 就是 `0x20002000`，说明 `0x20000000` 向上
+已经是应用在用。
+
+代价：堆从 240 KiB 降到 112 KiB（实测 `0x20003c60..0x20020000`）。对一个无 tick、
+无 console 设备的最小 NSH 足够；扩展需要先证明引导器 RAM 副本在移交后是死的。
+这是**证据约束，不是硬件限制**。
 
 ### 5.3 布局与边界（静态核对，见证据目录）
 
@@ -214,13 +247,14 @@ LMA 与大小，但基址与边界断言不变。段落大小会随代码变化�
 
 链接脚本里的 ASSERT 覆盖：向量表在镜像基址且 512 B 对齐、`.data` LMA 在 Flash 窗口内、
 `.data`/`.bss` 在 RAM 窗口内、IDLE 栈不越过 RAM 上界、剩余堆不少于 32 KiB、
-RAM 窗口不越过 `0x20040000`。板级 `_Static_assert` 覆盖 Kconfig 与芯片内存表的一致性。
+RAM 窗口不越过 `0x20020000`（引导器镜像起点）。板级 `_Static_assert` 覆盖 Kconfig
+与芯片内存表的一致性。
 
 ### 5.4 尚未确认
 
 1. ROM 引导器 / SFBL 是否把 HPSYS RAM0 的 retention 部分用于其它目的。
 2. RAM0 是 DTCM：本轮无 DMA，暂不构成限制；**一旦启用 DMA，缓冲区不能默认放在 RAM0**。
-3. bootloader patch code/data 在应用运行期间是否有效（决定能否使用 RAM2）。
+3. 引导器在 `0x20020000` 的 RAM 副本在移交后是否已失效（决定 RAM1 能否加入堆）。
 4. ACPU 是否会被引导器启动（决定 `0x2006fc00` 之后是否可用）。
 
 ---
@@ -229,12 +263,17 @@ RAM 窗口不越过 `0x20040000`。板级 `_Static_assert` 覆盖 Kconfig 与芯
 
 | 项目 | 现状 | 级别 |
 | --- | --- | --- |
-| HCLK | 现有固件横幅打印 240000000 Hz；未用仪器测量，也未确认 NuttX 运行时的实际频率 | 实测（日志） |
-| HXT / RC / PLL | 由引导器与出厂固件配置；本板无读数 | 未确认 |
+| HCLK（现有固件运行时） | 应用横幅打印 240000000 Hz；由**应用自己**配置 | 实测（日志） |
+| HCLK（进入 NuttX 时） | 引导器只把 sysclk 切到 HXT48（48 MHz），随后 `run_img` 跳到应用；应用的 240 MHz 由应用自己设置 | SDK 源码 + 推断 |
+| HXT / RC / PLL | 由 ROM/引导器配置；本板无读数 | 未确认 |
 | PMU / LDO 电压 | 同上 | 未确认 |
 | MPI2 XIP 时钟与 Flash wait states | 由引导器配置；NuttX 未触碰 | 未确认 |
-| USART1 内核时钟 | 未确认（SDK 可能来自 HCLK 或独立分频） | 未确认 |
+| USART1 内核时钟 | 未确认（SDK 的 `HAL_RCC_GetPCLKFreq` 路径未核对） | 未确认 |
 | SysTick 参考时钟 | 未启用（`CONFIG_SUPPRESS_TIMER_INTS=y`） | 本轮设计 |
+
+**重要**：不要假设 NuttX 启动时 HCLK = 240 MHz。引导器正常启动路径在
+`HAL_RCC_HCPU_ClockSelect(RCC_CLK_MOD_SYS, RCC_SYSCLK_HXT48)` 之后才跳转，
+240 MHz 是原应用自己配置的。M1C 必须先确认/设置时钟，再算 UART 分频和 SysTick 重载值。
 
 本轮**不做任何时钟/电源编程**：不写 PLL、不写 PMU/LDO、不改 Flash 时序。
 `board.h` 中的 `BOARD_HCLK_FREQUENCY` 仅作文档值，并带 `BOARD_HCLK_CONFIRMED 0`
@@ -311,28 +350,59 @@ M1C 需要的输入：USART1 的 kernel clock 来源与实测频率、SysTick �
 
 ## 10. 恢复路径
 
-首次替换应用**之前**必须完成，本轮**均未完成**：
-
 | 步骤 | 状态 |
 | --- | --- |
-| 读出 `0x12000000..0x12010000`（FTAB）并保存 SHA-256 | 未完成 |
-| 读出 `0x12010000..0x12020000`（引导器）并保存 SHA-256 | 未完成 |
-| 读出 `0x12200000..0x12400000`（现有 main）并保存 SHA-256 | 未完成 |
-| 记录可用的 `sftool` 版本（`~/.sifli/tools/sftool/0.2.5`）与 SDK 包 | 未完成 |
-| 确认写区白名单与失败恢复步骤 | 未完成（脚本已有白名单，但未跑过写回验证） |
+| 读出 `0x12000000..0x12010000`（FTAB）并保存 SHA-256 | **已完成** `4008c881…` |
+| 读出 `0x12010000..0x12020000`（引导器）并保存 SHA-256 | **已完成** `cca3e415…` |
+| 读出 `0x12200000..0x12400000`（现有 main）并保存 SHA-256 | **已完成** `0c84487e…` |
+| 记录 `sftool` 版本（`~/.sifli/tools/sftool/0.2.5`） | 已完成 |
+| 确认写区白名单与失败恢复步骤 | 已完成（见下） |
 
-**在这些完成之前，任何情况下不要把本轮生成的 `nuttx.bin` 送入旧烧录脚本。**
+**限定写区**：只允许 `0x12200000..0x12400000`（main 分区）。
+FTAB、引导器、DFU、资源区一律不写。
+
+**写入与恢复流程**（工具：`boards/sf32lb57gy_lcd/scripts/flash-main.py`）：
+
+1. 写入：`flash-main.py --image nuttx.bin --yes`
+   - 只写 `0x12200000` 起、长度等于镜像的实际字节数；
+   - 写入前校验向量（MSP 在 RAM、8 字节对齐、reset 带 Thumb 位、落在 Flash 窗口）；
+   - `sftool write_flash --verify` 之后再独立 `read_flash` 回读并逐字节比较，
+     打印写入/回读两个 SHA-256。
+2. 恢复：`flash-main.py --image main-0x12200000.bin --yes`
+   - 把 2 MiB 备份写回同一地址，FTAB 不变，板子即回到 yunet-single-v10。
+3. 任何情况下都可以重新进入 ROM DFU：sftool 通过 RTS/DTR 让 ROM 停在下载模式，
+   **不依赖应用镜像是否可启动**（本轮三次读回已经验证了这条通道）。
+
+**已验证的部分**：备份存在且哈希固定、协议（明文原地 XIP）已确认、DFU 通道可用。
+**未验证的部分**：写后回读一致性（首次写入时由 `flash-main.py` 现场验证）、
+以及 NuttX 镜像在板上真的运行。
 
 ---
 
 ## 11. M1B 需要的输入（清单）
 
-1. FTAB 前 0x2000 字节的读回转储 + `imgs[2]`（`0x12001400`）的 `length`/`flags`/`ver` 字段。
-2. `0x12010000` 处引导器的版本/构建信息（或确认它就是 `d0a932f8` 的 bootloader example）。
-3. 安全态证据：进入 main 后 `SCB->VTOR`、`AIRCR.TGE`/`SAU_CTRL` 的实际值。
-4. 引导器是否启用 watchdog、是否启用镜像加密（`DFU_FLAG_ENC`）。
-5. HCLK 与 USART1 kernel clock 的实测值（示波器/频率计，或引导器日志）。
-6. 在上述备份完成、并且 FTAB 更新方案明确之后，才允许第一次写入 `main`。
+已完成（2026-10-26）：
+
+- ✅ FTAB 读回转储与解码：`imgs[2]` = length `0x000e6eb4`、flags `0x0002`、无 key/sig。
+- ✅ 加密/签名状态：未启用 → 明文原地 XIP，FTAB 不需要更新。
+- ✅ 写区与恢复：`0x12200000..0x12400000`，恢复镜像已备份并记哈希。
+- ✅ 引导器 RAM 位置：`0x20020000` → NuttX 堆上界降到 `0x20020000`。
+
+仍需要（在板上运行后才能取得）：
+
+1. NuttX 启动到 `board_app_initialize` 的串口标记（M1B 的 BOOT57 证据）。
+2. 进入 main 后 `SCB->VTOR` 的实际值、安全态（`AIRCR.TGE`/`SAU_CTRL`）——需要调试器读寄存器。
+3. 引导器是否开启 watchdog（观察是否有周期性复位）。
+4. 进入 main 时 HCLK 与 USART1 kernel clock 的实际值（调试器读 RCC 寄存器，或示波器）。
+5. 若 NuttX 不启动：串口是否只在引导器阶段有输出，用于区分“没跳过来”与“跳过来但早期挂掉”。
+
+J-Link 通道现状（2026-10-26）：`JLink.exe`（SEGGER V7.94b）能枚举到
+`J-Link CE S/N 69610346`，`VTref = 3.309 V`，但 `connect` 失败
+（generic Cortex-M33 与 `SF32LB57X_NOR` 都退化为 CORTEX-M33，DP 无响应）。
+原因很可能是 **SWD 与 USART1 共用 PA18/PA19**（`bf0_pin_const.h`：PA18=SWCLK func2、
+PA19=SWDIO func2），运行期被 UART 占用；备选 SWD 引脚为 PA43/PA44（func1），
+且 `LPSYS_RCC->SWCR` 可把 SWD 切到 HCPU/LCPU/BCPU。
+需要确认 J-Link 实际接在哪个排针、nRESET 是否接线。
 
 ---
 

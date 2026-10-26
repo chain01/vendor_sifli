@@ -90,16 +90,34 @@
 
 /* First-round NuttX RAM window.
  *
- * HPSYS RAM0 + RAM1 only.  RAM2 (0x20040000 .. 0x2006fc00) stays reserved:
- *  - it contains the bootloader patch regions above, and
- *  - it is adjacent to the ACPU_RAM_DATA / mailbox areas.
+ * HPSYS RAM0 only (128 KiB).
  *
- * This window is inside ptab HCPU_RAM_DATA and never overlaps ACPU RAM or the
- * mailbox.  It is a deliberately conservative choice, not a hardware limit.
+ * This limit is not a guess any more: the FTAB read back from the board on
+ * 2026-10-26 shows the SFBL bootloader image is *loaded and executed from*
+ * HPSYS RAM1:
+ *
+ *   ftab[3] base=0x12010000 size=0x10000 xip_base=0x20020000
+ *   imgs[1] length=0x9728  -> 0x20020000..0x20029728
+ *
+ * Whether that resident copy is still needed after the handover to the
+ * application is unknown, but the NuttX heap must not be allowed to grow into
+ * it.  HPSYS RAM1/RAM2 therefore stay out of the window:
+ *   - 0x20020000  SFBL image (live or not, unproven)
+ *   - 0x20050000  ROM patch code loaded from ftab[5] (must stay resident)
+ *   - 0x20060000  ROM patch data
+ *   - 0x2006fc00  ACPU reservation, 0x2007f800 IPC mailbox
+ *
+ * RAM0 is application RAM: the existing firmware starts with MSP=0x20002000
+ * (read back from its vector table), so 0x20000000 upwards is already used by
+ * the application today.
+ *
+ * Evidence: evidence/hw-backup-20261026/{ftab,bootloader,main}-*.bin and
+ * decode-ftab.py output.  Expansion needs evidence that the SFBL copy is
+ * dead; then RAM1 can be added and finally RAM2 (minus patch regions).
  */
 
 #define SF32LB57_NUTTX_RAM_BASE       SF32LB57_HPSYS_RAM0_BASE
-#define SF32LB57_NUTTX_RAM_LIMIT      SF32LB57_HPSYS_RAM2_BASE
+#define SF32LB57_NUTTX_RAM_LIMIT      SF32LB57_HPSYS_RAM1_BASE
 
 /* External memory (MPI2 NOR at 0x12000000) ***********************************/
 
