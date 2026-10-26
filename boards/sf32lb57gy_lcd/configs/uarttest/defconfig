@@ -1,0 +1,102 @@
+#
+# H-06 measurement configuration (1000000 baud) for the SF32LB57GY LCD board.
+#
+# Generated from configs/nsh/defconfig by boards/sf32lb57gy_lcd/scripts/
+# gen-uarttest-defconfig.py; edit that script, not this file.
+#
+# H-06 baseline: 1 Mbaud, the board's normal console rate.
+#
+# The image has no shell: the init task is the raw single-consumer harness in
+# chips/sf32/sf32_uarttest.c.  /dev/console and /dev/ttyS0 share one
+# uart_dev_s, so NSH plus a test task reading at the same time would steal
+# characters from each other and the "loss" would be an artefact of the test.
+#
+# Test-only: do not ship this configuration.
+#
+#
+#
+# modifications.
+#
+# SF32LB57GY LCD board, HCPU, flat build.
+#
+# M1C configuration: native USART1 lower half (/dev/console + /dev/ttyS0) and
+# the ARMv8-M SysTick with the clock read back from the board
+# (HCLK = 144 MHz measured from DLL1CR.STG=5; USART1 clock = 48 MHz).
+#
+# Deliberately still disabled:
+#   - CONFIG_DEV_GPIO, LCD, touch, camera, storage  (no driver yet; enabling
+#     CONFIG_DEV_GPIO fails the build on purpose)
+#
+# ARCH_BOARD / ARCH_CHIP are NOT set here on purpose: those strings have no
+# Kconfig prompt for the custom board/chip case, so a defconfig assignment is
+# silently dropped.  The custom directories below are what the build uses, and
+# the uname names come from the *_CUSTOM_NAME symbols.
+#
+CONFIG_ARCH="arm"
+CONFIG_ARCH_BOARD_CUSTOM=y
+CONFIG_ARCH_BOARD_CUSTOM_DIR="../vendor/sifli/boards/sf32lb57gy_lcd"
+CONFIG_ARCH_BOARD_CUSTOM_DIR_RELPATH=y
+CONFIG_ARCH_BOARD_CUSTOM_NAME="sf32lb57gy-lcd"
+CONFIG_ARCH_CHIP_ARM_CUSTOM=y
+CONFIG_ARCH_CHIP_CUSTOM=y
+CONFIG_ARCH_CHIP_CUSTOM_DIR="../vendor/sifli/chips/sf32"
+CONFIG_ARCH_CHIP_CUSTOM_DIR_RELPATH=y
+CONFIG_ARCH_CHIP_CUSTOM_NAME="sf32lb57"
+CONFIG_ARCH_CHIP_SF32LB57=y
+CONFIG_ARCH_CHIP_SF32LB57GY=y
+CONFIG_ARCH_CORTEXM33=y
+CONFIG_ARCH_FPU=y
+CONFIG_ARCH_INTERRUPTSTACK=2048
+CONFIG_ARCH_STACKDUMP=y
+CONFIG_ARMV8M_SYSTICK=y
+CONFIG_BUILTIN=y
+CONFIG_DEBUG_ASSERTIONS=y
+CONFIG_DEBUG_FEATURES=y
+CONFIG_DEBUG_SYMBOLS=y
+CONFIG_DEFAULT_TASK_STACKSIZE=4096
+CONFIG_DEV_CONSOLE=y
+CONFIG_FS_PROCFS=y
+CONFIG_HAVE_CXX=y
+CONFIG_IDLETHREAD_STACKSIZE=4096
+CONFIG_INTELHEX_BINARY=y
+CONFIG_PREALLOC_TIMERS=4
+CONFIG_RAM_SIZE=131072
+CONFIG_RAM_START=0x20000000
+CONFIG_RAW_BINARY=y
+CONFIG_RR_INTERVAL=200
+CONFIG_SCHED_HPWORK=y
+CONFIG_SCHED_HPWORKPRIORITY=192
+# Bring-up build: early USART probe and boot markers are OFF here (default
+# noise-free console).  Use configs/nsh-diag for a build that prints them.
+CONFIG_SF32_EARLY_DEBUG=n
+CONFIG_STANDARD_SERIAL=y
+CONFIG_START_DAY=26
+CONFIG_START_MONTH=10
+CONFIG_START_YEAR=2026
+CONFIG_SYMTAB_ORDEREDBYNAME=y
+CONFIG_STACK_COLORATION=y
+CONFIG_TIMER=y
+CONFIG_TIMER_ARCH=y
+CONFIG_USEC_PER_TICK=1000
+
+CONFIG_SF32_USART1_BAUD=1000000
+
+# The harness replaces the shell; there must be exactly one reader of
+# /dev/console in the image.
+CONFIG_INIT_ENTRYPOINT="uarttest_main"
+
+# Layered counters + cycle-counter timing inside the USART interrupt.
+CONFIG_SF32_UART_TEST=y
+CONFIG_ARCH_PERF_EVENTS=y
+
+# The console comes up with ECHO | ICANON | ICRNL (uart_register()); a binary
+# measurement needs tcsetattr() to clear them, so the termios ioctls must be
+# present in this image.
+CONFIG_SERIAL_TERMIOS=y
+
+# Execute the XIP image through the I-cache.  Measured with it off: the USART
+# interrupt handler took ~340 us (docs/validation/M1D.md, batch B), i.e. 34
+# byte times at 1 Mbaud, and every burst lost its tail to ORE.  With it on the
+# same handler measured ~36 us, which is still longer than the 10 us byte time
+# at 1 Mbaud and is why this image pair exists.
+CONFIG_SF32_ICACHE=y

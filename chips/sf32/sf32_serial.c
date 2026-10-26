@@ -63,6 +63,7 @@
 
 #include "arm_internal.h"
 #include "sf32_pinmux.h"
+#include "include/sf32_serial.h"
 #include "sf32lb57x/sf32lb57_irq.h"
 #include "sf32lb57x/sf32lb57_usart.h"
 
@@ -87,6 +88,22 @@
 #endif
 
 #define SF32_USART1          (&g_usart1_priv)
+
+/* The interrupt path is copied to RAM at boot (.ramfunc).  The image executes
+ * in place from SPI NOR, and even with the instruction cache on, a handler
+ * that spans several cache lines still pays fetch stalls per character - the
+ * measured cost was ~36 us per interrupt, 3.6 byte times at 1 Mbaud.  RAM
+ * code removes the fetch from the critical path.
+ *
+ * NOT ENABLED YET.  Putting sf32_interrupt() and the receive/transmit
+ * primitives in .ramfunc made the image assert inside interrupt handling
+ * (spin_lock_irqsave_nopreempt, arm_hardfault.c:186) on the first frame, so
+ * the placement needs the NuttX interrupt/spinlock assumptions reviewed
+ * before it can be used.  The measurement above was taken without this
+ * attribute; the I-cache alone is what batch C relies on.
+ */
+
+#define SF32_RAMFUNC __attribute__((section(".ramfunc"), noinline))
 #define CONSOLE_DEV          g_usart1_dev
 #define TTYS0_DEV            g_usart1_dev
 
@@ -160,6 +177,12 @@ static char g_usart1_txbuffer[SF32_USART1_TXBUFSIZE];
 /* Diagnostic counters, readable from the debugger (or a future /proc entry).
  * They separate "the receiver could not keep up" (ORE) from "the signal was
  * not clean" (FE/NE/PE) - the distinction H-06 asks for when input is lost.
+ *
+ * The counters are layered (hardware / driver / transmit); see
+ * include/sf32_serial.h for what each one can and cannot prove.  Everything
+ * here is incremented from interrupt context with a single store, so no
+ * critical section is needed on the counting path; the snapshot in
+ * sf32_usart1_stats() is the only place that needs one.
  */
 
 volatile uint32_t g_sf32_usart1_rxbytes;
@@ -167,6 +190,27 @@ volatile uint32_t g_sf32_usart1_pe;
 volatile uint32_t g_sf32_usart1_fe;
 volatile uint32_t g_sf32_usart1_ne;
 volatile uint32_t g_sf32_usart1_ore;
+
+volatile uint32_t g_sf32_usart1_txbytes;    /* characters handed to TDR */
+volatile uint32_t g_sf32_usart1_firsterr;   /* ISR word of the first error */
+volatile uint32_t g_sf32_usart1_rxoff;      /* RX interrupt disable count */
+volatile uint32_t g_sf32_usart1_rxon;       /* RX interrupt enable count */
+volatile uint32_t g_sf32_usart1_isrcount;   /* USART interrupts serviced */
+
+#ifdef CONFIG_SF32_UART_TEST
+/* Timing needs a free-running cycle counter (DWT CYCCNT via up_perf_*).  It
+ * is compiled in only for the diagnostic image: reading it costs a register
+ * access per interrupt, which the shipped image should not pay.
+ */
+
+volatile uint32_t g_sf32_usart1_isrmax;     /* longest handler run, cycles */
+volatile uint32_t g_sf32_usart1_isrsum;     /* total handler cycles */
+volatile uint32_t g_sf32_usart1_recvsum;    /* cycles spent inside uart_recvchars */
+volatile uint32_t g_sf32_usart1_rxoffmax;   /* longest RX-off window, cycles */
+volatile uint32_t g_sf32_usart1_isrgapmax;  /* longest service gap, cycles */
+static uint32_t g_usart1_isrlast;           /* entry cycle of previous ISR */
+static uint32_t g_usart1_rxoffstart;        /* cycle when RX was disabled */
+#endif
 
 /* True once arm_earlyserialinit() programmed the port successfully. */
 
@@ -429,6 +473,39 @@ static void sf32_rxint(struct uart_dev_s *dev, bool enable)
   sf32_putreg(priv, SF32LB57_USART_CR1_OFFSET, cr1);
   sf32_putreg(priv, SF32LB57_USART_CR3_OFFSET, cr3);
 
+  /* Record the window in which the driver itself refused to be interrupted.
+   * This is what distinguishes "the driver turned the receiver off" from
+   * "the hardware overran while interrupts were allowed" - the two have very
+   * different fixes, so they must not share a counter.
+   */
+
+  if (enable)
+    {
+      g_sf32_usart1_rxon++;
+#ifdef CONFIG_SF32_UART_TEST
+      if (g_usart1_rxoffstart != 0)
+        {
+          uint32_t window = up_perf_gettime() - g_usart1_rxoffstart;
+          if (window > g_sf32_usart1_rxoffmax)
+            {
+              g_sf32_usart1_rxoffmax = window;
+            }
+
+          g_usart1_rxoffstart = 0;
+        }
+#endif
+    }
+  else
+    {
+      g_sf32_usart1_rxoff++;
+#ifdef CONFIG_SF32_UART_TEST
+      if (g_usart1_rxoffstart == 0)
+        {
+          g_usart1_rxoffstart = up_perf_gettime();
+        }
+#endif
+    }
+
   leave_critical_section(flags);
 }
 
@@ -453,6 +530,7 @@ static void sf32_send(struct uart_dev_s *dev, int ch)
   struct sf32_usart_s *priv = (struct sf32_usart_s *)dev->priv;
 
   sf32_putreg(priv, SF32LB57_USART_TDR_OFFSET, (uint32_t)(ch & 0xff));
+  g_sf32_usart1_txbytes++;
 }
 
 /****************************************************************************
@@ -520,8 +598,39 @@ static int sf32_interrupt(int irq, void *context, void *arg)
   struct sf32_usart_s *priv;
   int passes;
 
+#ifdef CONFIG_SF32_UART_TEST
+  uint32_t entry = up_perf_gettime();
+  uint32_t gap;
+
+  /* Service spacing, not arrival latency: the previous entry also happened
+   * while characters were flowing, so the gap bounds how long a character
+   * could have waited for this handler (it may be shorter than the true
+   * arrival-to-entry time, never longer).
+   */
+
+  if (g_usart1_isrlast != 0)
+    {
+      gap = entry - g_usart1_isrlast;
+
+      /* A gap longer than 10 ms of line time means the line was idle, not
+       * that the receiver was starved: at 1 Mbaud that is 1000 characters.
+       * Keeping those out of the maximum is what makes this figure mean
+       * "service spacing while data was flowing".
+       */
+
+      if (gap < (BOARD_HCLK_FREQUENCY / 100) && gap > g_sf32_usart1_isrgapmax)
+        {
+          g_sf32_usart1_isrgapmax = gap;
+        }
+    }
+
+  g_usart1_isrlast = entry;
+#endif
+
   DEBUGASSERT(dev != NULL && dev->priv != NULL);
   priv = (struct sf32_usart_s *)dev->priv;
+
+  g_sf32_usart1_isrcount++;
 
   for (passes = 0; passes < 64; passes++)
     {
@@ -531,6 +640,16 @@ static int sf32_interrupt(int irq, void *context, void *arg)
 
       if ((isr & SF32_USART_ERRFLAGS) != 0)
         {
+          /* Keep the first error word: it is the only record of *which*
+           * flags fired together the very first time, which a per-flag
+           * counter set cannot reconstruct.
+           */
+
+          if (g_sf32_usart1_firsterr == 0)
+            {
+              g_sf32_usart1_firsterr = isr & SF32_USART_ERRFLAGS;
+            }
+
           /* Overrun/framing/noise/parity: count, then clear so the next
            * character can be received.
            */
@@ -561,7 +680,23 @@ static int sf32_interrupt(int irq, void *context, void *arg)
 
       if ((isr & SF32LB57_USART_ISR_RXNE) != 0)
         {
+#ifdef CONFIG_SF32_UART_TEST
+          {
+            uint32_t t0 = up_perf_gettime();
+
+            uart_recvchars(dev);
+
+            /* Split the handler cost: how much is the generic upper half
+             * (ring insert, poll notify, semaphore post) versus our own
+             * register work.  Without this split "the ISR is slow" is not
+             * actionable.
+             */
+
+            g_sf32_usart1_recvsum += up_perf_gettime() - t0;
+          }
+#else
           uart_recvchars(dev);
+#endif
           progress = true;
         }
 
@@ -576,6 +711,17 @@ static int sf32_interrupt(int irq, void *context, void *arg)
           break;
         }
     }
+
+#ifdef CONFIG_SF32_UART_TEST
+  {
+    uint32_t elapsed = up_perf_gettime() - entry;
+    g_sf32_usart1_isrsum += elapsed;
+    if (elapsed > g_sf32_usart1_isrmax)
+      {
+        g_sf32_usart1_isrmax = elapsed;
+      }
+  }
+#endif
 
   return OK;
 }
@@ -726,4 +872,94 @@ void arm_serialinit(void)
   uart_register("/dev/console", &CONSOLE_DEV);
 #endif
   uart_register("/dev/ttyS0", &TTYS0_DEV);
+}
+
+/****************************************************************************
+ * Name: sf32_usart1_stats / sf32_usart1_stats_reset
+ *
+ * Description:
+ *   Layered counter snapshot for the receive/transmit path.  The critical
+ *   section only copies words: no formatting, no printing, no allocation.
+ *   This is what the raw/no-echo measurement uses to say whether a missing
+ *   character was an overrun, a ring drop, or something else.
+ *
+ ****************************************************************************/
+
+void sf32_usart1_stats(FAR struct sf32_usart_stats_s *out)
+{
+  irqstate_t flags;
+
+  if (out == NULL)
+    {
+      return;
+    }
+
+  flags = enter_critical_section();
+
+  out->ore         = g_sf32_usart1_ore;
+  out->fe          = g_sf32_usart1_fe;
+  out->ne          = g_sf32_usart1_ne;
+  out->pe          = g_sf32_usart1_pe;
+  out->first_error = g_sf32_usart1_firsterr;
+
+  out->rdr_reads   = g_sf32_usart1_rxbytes;
+  out->rxint_off   = g_sf32_usart1_rxoff;
+  out->rxint_on    = g_sf32_usart1_rxon;
+
+  out->tdr_writes  = g_sf32_usart1_txbytes;
+
+  out->isr_count   = g_sf32_usart1_isrcount;
+
+#ifdef CONFIG_SF32_UART_TEST
+  out->isr_sum_cyc     = g_sf32_usart1_isrsum;
+  out->recv_sum_cyc    = g_sf32_usart1_recvsum;
+  out->isr_max_cyc     = g_sf32_usart1_isrmax;
+  out->rxoff_max_cyc   = g_sf32_usart1_rxoffmax;
+  out->isr_gap_max_cyc = g_sf32_usart1_isrgapmax;
+  out->cycle_freq      = (uint32_t)up_perf_getfreq();
+  out->sample_cycles   = up_perf_gettime();
+#else
+  out->isr_sum_cyc     = 0;
+  out->recv_sum_cyc    = 0;
+  out->isr_max_cyc     = 0;
+  out->rxoff_max_cyc   = 0;
+  out->isr_gap_max_cyc = 0;
+  out->cycle_freq      = 0;
+  out->sample_cycles   = 0;
+#endif
+
+  leave_critical_section(flags);
+}
+
+void sf32_usart1_stats_reset(void)
+{
+  irqstate_t flags;
+
+  flags = enter_critical_section();
+
+  g_sf32_usart1_ore      = 0;
+  g_sf32_usart1_fe       = 0;
+  g_sf32_usart1_ne       = 0;
+  g_sf32_usart1_pe       = 0;
+  g_sf32_usart1_firsterr = 0;
+
+  g_sf32_usart1_rxbytes  = 0;
+  g_sf32_usart1_rxoff    = 0;
+  g_sf32_usart1_rxon     = 0;
+
+  g_sf32_usart1_txbytes  = 0;
+
+  g_sf32_usart1_isrcount = 0;
+
+#ifdef CONFIG_SF32_UART_TEST
+  g_sf32_usart1_isrmax     = 0;
+  g_sf32_usart1_isrsum     = 0;
+  g_sf32_usart1_recvsum    = 0;
+  g_sf32_usart1_rxoffmax   = 0;
+  g_sf32_usart1_isrgapmax  = 0;
+  g_usart1_isrlast         = 0;
+  g_usart1_rxoffstart      = 0;
+#endif
+
+  leave_critical_section(flags);
 }

@@ -27,10 +27,17 @@ config ARCH_CHIP_SF32LB57
 	select ARCH_HAVE_FPU
 	select ARCH_HAVE_MPU
 	select ARM_HAVE_MPU_UNIFIED
+	select ARMV8M_HAVE_ICACHE
 	---help---
 		SiFli SF32LB57 single-die SoC.  This first port targets the HCPU
 		only (single core, flat build) and uses the NuttX ARMv8-M
 		Cortex-M33 implementation.
+
+		ARMV8M_HAVE_ICACHE advertises the instruction cache only.  It is
+		needed because the image executes in place from SPI NOR; whether
+		it is actually used is a separate choice (CONFIG_ARMV8M_ICACHE).
+		The data cache is deliberately not advertised yet: it changes DMA
+		buffer handling, which belongs to M3.
 
 endchoice
 
@@ -76,5 +83,44 @@ config SF32_USART1_BAUD
 		oversampling).  1000000 is the board baseline; 115200 is the
 		candidate debug default while the continuous-receive overrun at
 		1 Mbaud is still being investigated.
+
+config SF32_ICACHE
+	bool "Enable the Cortex-M33 instruction cache"
+	default n
+	depends on ARCH_CHIP_SF32LB57
+	---help---
+		The image executes in place from SPI NOR at 0x12200000.  With the
+		instruction cache off, the measured USART interrupt handler took
+		about 340 us per character on this port - 34 byte times at
+		1 Mbaud - which is why burst input was destroyed by hardware
+		overruns (batch B measurement).
+
+		This option writes the CPU's own CFGCON.IC bit and invalidates the
+		cache first.  It is implemented here rather than through
+		CONFIG_ARMV8M_ICACHE because that symbol is only reachable when the
+		arch advertises the cache; the write itself is the same.
+
+		Instruction cache only: no self-modifying code and no DMA into
+		flash, so no maintenance hooks are needed.  The data cache stays
+		off until the DMA/cache work in M3.
+
+config SF32_UART_TEST
+	bool "Raw single-consumer USART measurement harness (H-06)"
+	default n
+	depends on ARCH_CHIP_SF32LB57 && !SYSTEM_NSH
+	---help---
+		Builds the framed raw/no-echo measurement harness as the image's
+		init task (CONFIG_INIT_ENTRYPOINT="uarttest_main").  It takes over
+		/dev/console so that exactly one task reads the port, and reports
+		loss per layer: hardware overrun (ORE), driver RDR reads versus
+		application bytes, frame sequence gaps/CRC failures, and the TX
+		direction.
+
+		Requires NSH to be disabled: the console and /dev/ttyS0 share one
+		uart_dev_s, so a second reader would steal characters and the
+		measured loss would be an artefact of the test.
+
+		Also enables cycle-counter timing inside the USART interrupt, so
+		this is a diagnostic image only.  Never ship it.
 
 endif # ARCH_CHIP_CUSTOM

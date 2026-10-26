@@ -137,6 +137,44 @@ cmake 命令构建的，不可复现）。三者各自独立构建目录与证�
 栈基址 `0x200006a8` 与 `MSPLIM` 读回值一致。procfs 不暴露 IRQ 栈，
 所以这一项只能从 fault/coredump 路径取得。
 
+### 1.6 批次 B：UART 分层测量（H-06，未通过但已定位）
+
+测量镜像 `configs/uarttest`（1 Mbaud）与 `configs/uarttest115`（115200）：无 shell，
+init 任务就是唯一的 `/dev/console` 读者，帧协议带序号/CRC，收完即报分层计数。
+
+| 观测 | I-cache 关 | I-cache 开 |
+| --- | --- | --- |
+| USART ISR 平均 | 339 µs | **36 µs** |
+| USART ISR 最长 | 877 µs | 158 µs |
+| 其中 `uart_recvchars()` | 227 µs | 16 µs |
+| RX 中断最长关闭窗口 | ~88 µs | **5.9 µs** |
+| 18 B 突发（raw） | 收到 1 B，`ore=1` | 收到 7 B，`ore=5` |
+| 逐字节慢送 | 18/18，`ore=0` | 18/18，`ore=0` |
+
+结论：
+
+1. 丢字在**硬件层**（`ore` 增长），不是 ring、不是行规程：单消费者、无回显、
+   `swdrop=rdr-app=0` 时数据一样丢。
+2. 根因是**中断服务时间远大于字节时间**（1 Mbaud = 10 µs/字节）。
+3. I-cache 是最大单因子（约 9.5×）：代码在 SPI NOR 上 XIP，缓存关闭时每次中断
+   都要从外存取指。`CONFIG_SF32_ICACHE` 只在测量镜像启用，正式镜像未改。
+4. 36 µs 仍不够，1 Mbaud 需要把中断降到 <10 µs（`.ramfunc` 或减少每字节工作）。
+
+顺带确认的一条事实：`uart_register()` 给 console 默认置
+`ECHO|ICANON|ISIG` + `ICRNL` + `OPOST|ONLCR`（实测 `lflag=0x000b`、`iflag=0x0100`、
+`oflag=0x0005`），二进制帧在到达应用前就被回显并按行缓存；测量镜像用
+`tcsetattr` 切 raw 并打印原始标志，避免把行规程算成驱动丢字。
+
+**H-06 状态：FAIL（已定位，未修复）。** 1 MiB 双向长跑尚未完成：目标在满速
+持续输入下会被中断占满，仪器需要用兜底退出才能出报告，两次 115200 尝试中一次
+完成（FAIL）、一次只回启动横幅。仪器稳定性和中断优化分别列为下一批的两项。
+
+### 1.7 `.ramfunc` 尝试失败（记录）
+
+把 `sf32_interrupt` 等放进 `.ramfunc` 后首帧即触发
+`spin_lock_irqsave_nopreempt`（`arm_hardfault.c:186`）断言，已回退；
+`SF32_RAMFUNC` 宏保留但未使用，需要先评审 NuttX 对 RAM 驻留 ISR 的假设。
+
 ### 1.5 H-09：受控异常（专用测试镜像）
 
 - 配置：`configs/faulttest`（`#include ../nsh/defconfig` + `CONFIG_SF32LB57GY_FAULT_TEST=y`）。
@@ -167,9 +205,9 @@ dump_tasks: irq 1076/2048 (52.5%) IDLE 736/4072 hpwork 392/4024 nsh_main 808/404
 | H-02 断电冷启动 | **PASS** | 10/10（断开 1.5 s），均有 `SFBL` + 4 条命令全通过 |
 | R1 初始化链 | **PASS** | 6 个场景全部符合预期，且有反向对照证明测试能抓住原缺陷 |
 | H-09 受控异常 | **PASS（部分）** | 专用测试镜像可复现 fault、寄存器/双栈/任务表完整、复位与换镜像均可恢复；寄存器 PC 属处理入口，异常帧未单独打印 |
-| H-06 1 MiB 回环 | NOT TESTED | 连续接收丢字节仍未解决（见 M1C 第 5 节），不能只写 NOT TESTED 掩盖失败 |
+| H-06 1 MiB 回环 | **FAIL（已定位）** | 硬件 ORE 在单消费者 raw 入口即可复现；中断耗时 340 µs（无 I-cache）/ 36 µs（有），远大于 10 µs 字节时间。见 1.6 |
 | H-07 30 min 长稳 | NOT TESTED | 需要 tick 与命令循环长时间运行 |
-| RX 丢字根因 | 进行中 | 已排除"降速可缓解"；下一步用固定序号/CRC + raw/no-echo 对照 |
+| RX 丢字根因 | **已定位** | 中断服务时间 > 字节间隔，非 ring、非行规程；下一步按 1.6 的结论优化中断路径 |
 | SRAM 污染注入 | NOT TESTED | 对 R1 的加固测试 |
 
 ---

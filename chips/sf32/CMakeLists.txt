@@ -36,6 +36,13 @@ if(CONFIG_DEV_CONSOLE OR CONFIG_STANDARD_SERIAL)
   list(APPEND SRCS sf32_serial.c sf32_pinmux.c)
 endif()
 
+# Raw single-consumer measurement harness for H-06.  Diagnostic image only:
+# it becomes the init task and owns the console by itself (see Kconfig).
+
+if(CONFIG_SF32_UART_TEST)
+  list(APPEND SRCS sf32_uarttest.c)
+endif()
+
 # System tick: generic ARMv8-M SysTick with the measured core clock.
 
 if(CONFIG_TIMER_ARCH)

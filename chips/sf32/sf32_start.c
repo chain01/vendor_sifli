@@ -53,8 +53,10 @@
 #include <debug.h>
 
 #include <arch/barriers.h>
+#include <arch/board/board.h>
 
 #include "arm_internal.h"
+#include "nvic.h"
 #include "sf32lb57x/sf32lb57_irq.h"
 #include "sf32lb57x/sf32lb57_memorymap.h"
 
@@ -65,10 +67,18 @@
 /* M1A scope guards.  These are intentional build breaks: a configuration
  * that asks for a feature this batch does not implement must not produce a
  * binary that pretends to support it.
+ *
+ * The I-cache is allowed by batch C: the image executes in place from SPI NOR
+ * (0x12200000), and with the cache off the measured USART interrupt handler
+ * took ~340 us per character - far longer than the 10 us byte time at
+ * 1 Mbaud, which is what destroyed burst input.  Enabling the I-cache is a
+ * read-only optimisation here (no self-modifying code, no DMA into flash), so
+ * it needs no maintenance hooks.  The D-cache is still refused: it would
+ * change how every DMA-capable buffer has to be handled.
  */
 
-#if defined(CONFIG_ARMV8M_ICACHE) || defined(CONFIG_ARMV8M_DCACHE)
-#  error "SF32LB57: cache initialisation is not implemented yet (M1B/M1D)"
+#if defined(CONFIG_ARMV8M_DCACHE)
+#  error "SF32LB57: data cache needs DMA coherency work first (M3)"
 #endif
 
 #if defined(CONFIG_ARM_MPU)
@@ -201,8 +211,28 @@ void __start(void)
    * a stale base address and baud rate (review issue R1).
    */
 
+#ifdef CONFIG_SF32_ICACHE
+  /* Everything that follows executes in place from SPI NOR.  Invalidate the
+   * cache first so no line inherited from the bootloader survives, then turn
+   * it on.  Instruction cache only - see the Kconfig help.
+   */
+
+  putreg32(0, NVIC_ICIALLU);
+  modifyreg32(NVIC_CFGCON, 0, NVIC_CFGCON_IC);
+  UP_MB();
+#endif
+
 #ifdef USE_EARLYSERIALINIT
   arm_earlyserialinit();
+#endif
+
+  /* Diagnostic builds time the interrupt handler with the DWT cycle counter.
+   * Enable it here, once, with the measured core clock; up_perf_gettime() is
+   * then a single register read.  Off for any normal build.
+   */
+
+#ifdef CONFIG_ARCH_PERF_EVENTS
+  up_perf_init((void *)(uintptr_t)BOARD_HCLK_FREQUENCY);
 #endif
 
   /* Boot stage markers.  Compile-time optional: they are bring-up evidence,
