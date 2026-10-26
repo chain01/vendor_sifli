@@ -375,9 +375,10 @@ M1C 需要的输入：USART1 的 kernel clock 来源与实测频率、SysTick �
 
 仍**未**自己拥有的两项：
 
-- **pinmux**：PA18/PA19 仍是引导器配置（实测 `0x4F01` 正确）。原生 pinmux
-  驱动列入 M1D；这是“继承的假设”，不是静默桩。
-- **USART 时钟**：48 MHz 是读回来的，不由本驱动编程。
+- **pinmux**：**M1D 已接管**——`chips/sf32/sf32_pinmux.c` 配置 PA18/PA19
+  （FSEL=1、上拉、输入使能、schmitt、DS=0b10），读-改-写保留保留位并回读校验。
+- **USART 时钟**：48 MHz 是读回来的，不由本驱动编程；USART1 在 HPSYS RCC 里
+  没有时钟门控位（只有 USART2/3 有），属专用调试口。
 
 `up_putc()` 保留为 PANIC / 早期路径的轮询出口（有限等待、失败即丢弃）。
 

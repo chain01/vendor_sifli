@@ -33,7 +33,7 @@ set(SRCS
 # standard serial driver is configured.
 
 if(CONFIG_DEV_CONSOLE OR CONFIG_STANDARD_SERIAL)
-  list(APPEND SRCS sf32_serial.c)
+  list(APPEND SRCS sf32_serial.c sf32_pinmux.c)
 endif()
 
 # System tick: generic ARMv8-M SysTick with the measured core clock.

@@ -146,8 +146,8 @@ boards/sf32lb57gy_lcd/src/sf32lb57gy_bringup.c
 
 | 运行前提 | 谁提供 | 本轮状态 | 失效表现 | 计划 |
 | --- | --- | --- | --- | --- |
-| PA18/PA19 pinmux（USART1 RXD/TXD） | 引导器/ROM | 未由 NuttX 配置；实测 pad `0x4F01`（FSEL=1、上拉、输入使能）正确 | 控制台完全无输出 | M1D 原生 pinmux 两脚 |
-| USART1 内核时钟 = 48 MHz | 引导器/ROM 的 RCC 配置 | 只读回、不编程 | BRR 错 → 乱码 | M1D 一并核对 USART 时钟选择/门控 |
+| PA18/PA19 pinmux（USART1 RXD/TXD） | **NuttX（M1D 起）** | `sf32_pinmux.c` 接管：FSEL=1、上拉、输入使能、schmitt、DS=0b10，写后回读校验 | 控制台完全无输出 | 已完成 |
+| USART1 内核时钟 = 48 MHz | 引导器/ROM 的 RCC 配置 | 只读回、不编程；USART1 在该寄存器组里**没有时钟门控位**（专用调试口） | BRR 错 → 乱码 | 已核对，无需操作 |
 | HCLK = 144 MHz（DLL1） | 引导器/ROM | 只读回、不编程 | tick 频率错 | 首版按固定频点使用，不改 PLL |
 | MPI2 XIP（`0x12200000` 就地执行） | 引导器 | 完全依赖 | 取指失败 | 不重配 Flash 时序 |
 | PSRAM | 引导器 | 未使用 | — | 首版不进入堆 |

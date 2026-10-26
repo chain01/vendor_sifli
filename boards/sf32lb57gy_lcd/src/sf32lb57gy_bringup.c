@@ -94,7 +94,9 @@ int board_app_initialize(uintptr_t arg)
       return ret;
     }
 
+#ifdef CONFIG_SF32_EARLY_DEBUG
   syslog(LOG_INFO, "SF32:M1C board_app_initialize reached, /proc mounted\n");
+#endif
 #else
   syslog(LOG_INFO, "SF32: board_app_initialize reached (no procfs)\n");
 #endif

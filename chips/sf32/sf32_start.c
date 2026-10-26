@@ -214,8 +214,6 @@ void __start(void)
   arm_lowputs("\r\nSF32:M1B runtime ready\r\n");
 #endif
 
-  arm_lowputs("SF32:M1B data ready\r\n");
-
   /* Hand over to the common NuttX start logic.  nx_start() initialises the
    * interrupt system (up_irqinitialize), the heap and the scheduler, and it
    * enables interrupts only when the system is ready.

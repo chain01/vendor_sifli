@@ -62,6 +62,7 @@
 #include <arch/board/board.h>
 
 #include "arm_internal.h"
+#include "sf32_pinmux.h"
 #include "sf32lb57x/sf32lb57_irq.h"
 #include "sf32lb57x/sf32lb57_usart.h"
 
@@ -616,6 +617,17 @@ void arm_earlyserialinit(void)
   if (priv->base != SF32LB57_USART1_BASE || priv->clock != BOARD_CONSOLE_CLOCK)
     {
       arm_lowputs("\r\nSF32:ERROR early serial state not initialised\r\n");
+      return;
+    }
+
+  /* Take ownership of the two console pads before touching the peripheral:
+   * the board must not depend on the bootloader having left them muxed.
+   */
+
+  if (sf32_pinmux_console_init() < 0)
+    {
+      g_usart1_early_ok = false;
+      arm_lowputs("\r\nSF32:ERROR console pinmux failed\r\n");
       return;
     }
 
