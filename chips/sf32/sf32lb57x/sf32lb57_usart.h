@@ -82,7 +82,20 @@
 #define SF32LB57_USART_CR1_PS       (1 << 9)
 #define SF32LB57_USART_CR1_PCE      (1 << 10)
 #define SF32LB57_USART_CR1_OVER8    (1 << 14)
-#define SF32LB57_USART_CR1_M        (3 << 27)   /* M0/M1: 00 = 8 data bits */
+
+/* Word length encoding (bf0_hal_uart.h, UART_WORDLENGTH_*):
+ *   M[1:0] = 00 -> 6 data bits   01 -> 7
+ *            10 -> 8 data bits   11 -> 9
+ * The field starts at bit 27 and is TWO bits wide.  Writing zero therefore
+ * selects 6-bit frames, not 8: a plain "clear M" is wrong (review issue R2).
+ */
+
+#define SF32LB57_USART_CR1_M_SHIFT   27
+#define SF32LB57_USART_CR1_M_MASK    (3 << SF32LB57_USART_CR1_M_SHIFT)
+#define SF32LB57_USART_CR1_M_6B      (0 << SF32LB57_USART_CR1_M_SHIFT)
+#define SF32LB57_USART_CR1_M_7B      (1 << SF32LB57_USART_CR1_M_SHIFT)
+#define SF32LB57_USART_CR1_M_8B      (2 << SF32LB57_USART_CR1_M_SHIFT)
+#define SF32LB57_USART_CR1_M_9B      (3 << SF32LB57_USART_CR1_M_SHIFT)
 
 /* CR2 bits (usart.h) */
 

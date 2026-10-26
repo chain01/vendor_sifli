@@ -75,15 +75,22 @@ int board_app_initialize(uintptr_t arg)
   int ret;
 
   /* Mount procfs so that ps/free can read /proc.  This is the only
-   * filesystem the first port needs; if it fails, say so instead of letting
-   * ps/free fail later with a confusing error.
+   * filesystem the first port needs.
+   *
+   * Failure policy: the shell can still run without /proc (NSH does not check
+   * the BOARDIOC_INIT return value), so this is a degraded-but-usable state,
+   * not a reason to stop the boot.  It is reported loudly and the caller gets
+   * a proper negative errno - mount() itself returns -1 and only sets errno
+   * (review issue R8).
    */
 
 #ifdef CONFIG_FS_PROCFS
   ret = mount(NULL, "/proc", "procfs", 0, NULL);
   if (ret < 0)
     {
-      syslog(LOG_ERR, "SF32: procfs mount failed: %d\n", errno);
+      ret = -errno;
+      syslog(LOG_ERR, "SF32: procfs mount failed: %d (/proc unavailable,"
+                      " ps/free will fail)\n", -ret);
       return ret;
     }
 

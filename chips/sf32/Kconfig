@@ -52,4 +52,29 @@ endchoice
 # in include/irq.h (single source of truth, with the SDK register.h citation).
 # They are deliberately not duplicated as Kconfig symbols.
 
+config SF32_EARLY_DEBUG
+	bool "SF32 early boot debug output (bring-up only)"
+	default n
+	depends on ARCH_CHIP_SF32LB57
+	---help---
+		Emit the USART register probe and the boot stage markers from
+		__start(): "SF32:P cr1=.. brr=.. isr=..", "SF32:M1B runtime ready",
+		"SF32:M1B nx_start".
+
+		This is a diagnostic aid, not normal console traffic, and it must not
+		be used as evidence that the USART driver initialised the port - the
+		real setup runs in arm_earlyserialinit() after .data/.bss are valid.
+		Leave it off for anything that is not a bring-up build.
+
+config SF32_USART1_BAUD
+	int "USART1 console baud rate"
+	default 1000000
+	range 9600 6000000
+	depends on ARCH_CHIP_SF32LB57
+	---help---
+		Baud rate the driver programs into BRR (clock / baud, 16x
+		oversampling).  1000000 is the board baseline; 115200 is the
+		candidate debug default while the continuous-receive overrun at
+		1 Mbaud is still being investigated.
+
 endif # ARCH_CHIP_CUSTOM

@@ -144,20 +144,6 @@ void __start(void)
 
   __asm__ __volatile__ ("msr basepri, %0" : : "r"(0) : "memory");
 
-  /* The SFBL bootloader leaves MSPLIM pointing into its own stack area; the
-   * ARMv8-M vector trampoline clears it before its first push (see
-   * arch/arm/src/arm_m/arm_vectors.c).  Clear it once more here so the state
-   * is owned by this file even if the trampoline is ever changed, and so a
-   * stale PSPLIM cannot break the first exception entry.
-   */
-
-  __asm__ __volatile__ ("mov r0, #0\n\t"
-                        "msr msplim, r0\n\t"
-                        "msr psplim, r0"
-                        :
-                        :
-                        : "r0", "memory");
-
   /* Do not inherit a running system tick: from here on the tick belongs to
    * NuttX (M1C).  Disable SysTick, clear its pending bit and stop counting.
    */
@@ -177,23 +163,6 @@ void __start(void)
 #ifdef CONFIG_ARCH_FPU
   arm_fpuconfig();
 #endif
-
-  /* Bring the console port up before the driver is registered, so that the
-   * boot markers and any later kernel message use the real line settings.
-   */
-
-#ifdef USE_EARLYSERIALINIT
-  arm_earlyserialinit();
-#endif
-
-  /* Boot stage markers on the early polled console.  They are the only
-   * runtime evidence available before NuttX has a console device, and they
-   * are what M1B acceptance asks for ("实板启动阶段标记").  They cost a few
-   * microseconds at 1 Mbaud and do not touch any global state.
-   */
-
-  sf32_early_console_probe();
-  arm_lowputs("\r\nSF32:M1B entry\r\n");
 
   /* Clear .bss */
 
@@ -226,6 +195,25 @@ void __start(void)
 
   UP_MB();
 
+  /* The C runtime (bss/data/ramfunc) is now valid: from here on it is safe to
+   * touch driver state.  Console bring-up must happen *after* this point -
+   * sf32_setup() reads dev->priv (a .data object) and would otherwise program
+   * a stale base address and baud rate (review issue R1).
+   */
+
+#ifdef USE_EARLYSERIALINIT
+  arm_earlyserialinit();
+#endif
+
+  /* Boot stage markers.  Compile-time optional: they are bring-up evidence,
+   * not normal console traffic (CONFIG_SF32_EARLY_DEBUG).
+   */
+
+#ifdef CONFIG_SF32_EARLY_DEBUG
+  sf32_early_console_probe();
+  arm_lowputs("\r\nSF32:M1B runtime ready\r\n");
+#endif
+
   arm_lowputs("SF32:M1B data ready\r\n");
 
   /* Hand over to the common NuttX start logic.  nx_start() initialises the
@@ -233,7 +221,9 @@ void __start(void)
    * enables interrupts only when the system is ready.
    */
 
+#ifdef CONFIG_SF32_EARLY_DEBUG
   arm_lowputs("SF32:M1B nx_start\r\n");
+#endif
 
   nx_start();
 

@@ -205,7 +205,7 @@ Reset_Handler:
 
 | 项目 | NuttX 行为 | 文件 |
 | --- | --- | --- |
-| **栈限寄存器** | 向量跳板第一条指令清零 `MSPLIM/PSPLIM`（引导器留下的 `0x20040000` 会让首条 push 立即 STKOF）；`__start()` 再清一次 | `nuttx/arch/arm/src/arm_m/arm_vectors.c`、`sf32_start.c` |
+| 栈限寄存器 | 向量跳板第一条指令清零 `MSPLIM/PSPLIM`（引导器留下的 `0x20040000` 会让首条 push 立即 STKOF）；此后由 `arm_initialize_stack()` 设置 NuttX 自己的 IRQ 栈下界，**BSP 不再二次清零** | `nuttx/arch/arm/src/arm_m/arm_vectors.c` |
 | 向量表位置 | `_vectors` 位于 `.text` 起始 = `0x12200000`，`KEEP(*(.vectors))`，512 B 对齐 | `boards/sf32lb57gy_lcd/scripts/ld.script` |
 | VTOR | `__start()` 与 `up_irqinitialize()` 各写一次 `SCB->VTOR = _vectors`；**不能依赖引导器**（实测引导器移交时 VTOR 仍指向它自己的 RAM 表 `0x20020000`） | `chips/sf32/sf32_start.c`, `sf32_irq.c` |
 | 入口 | `ENTRY(__start)`；向量[1] 指向 ARMv8-M 通用 `start()`，它调用 `arm_initialize_stack()` 后跳 `__start` | 静态核对通过 |
@@ -215,6 +215,7 @@ Reset_Handler:
 | NVIC | `up_irqinitialize()` 关闭全部 106 条线并清 pending | `sf32_irq.c` |
 | 向量项数 | 16 + 106 = 122（NR_IRQS），`ARMV8M_PERIPHERAL_INTERRUPTS` = 106 | `chips/sf32/include/irq.h` |
 | 优先级 | 3 bit（step 0x20）：MAX 0x00 / DEFAULT 0x80 / MIN 0xe0；SVCall 0x60；PendSV 0xe0 | `chips/sf32/include/irq.h` |
+| IRQ 栈下界 | `MSPLIM = g_intstackalloc = 0x200006a8`（2048 B），运行中读回确认 | **实测** |
 
 ### 4.3 尚未确认
 
@@ -388,15 +389,20 @@ SF32LB57 的 USART **只有单字节 RDR，没有硬件 FIFO**。NuttX tty 层�
 
 | 输入 | 结果 |
 | --- | --- |
-| 一次写 9 字节 | `rxbytes=1, ore=1` |
-| 每批 2 字节 | 每批 `rxbytes=1, ore=1` |
+| 一次写 9 字节（1 Mbaud） | `rxbytes=1, ore=1` |
+| 一次写 3 字节（1 Mbaud） | 回显 `ac`，丢 `b` |
+| 一次写 3 字节（115200） | 回显 `ac`，同样丢字 |
 | 字符间隔 ≥1 ms | 全部收到，`ore=0` |
 
-人工输入和按间隔发送的自动化都没有问题；粘贴长行会丢字节。
+**115200 不是缓解手段**：`BRR = 0x1A1`（48 MHz/417 = 115.1 kbaud）证明 setup 生效，
+但丢字依旧。丢失与"每次按键 tty 层发出多少字节"（回显 + `ESC[K` 重绘）成正比，
+与字符时间无关，所以降低速率反而让每个字符占用的时间更长、窗口内能塞进更多入站字节。
+
+1 Mbaud 保持为配置默认（板级基线）；该问题作为**未解决项**进入 M1D，
+需要固定序号/CRC 数据 + raw/no-echo 对照 + ISR 延迟与最长关中断时间测量。
 驱动内置计数器 `g_sf32_usart1_rxbytes/ore/fe/ne/pe` 常驻 `.bss`，
 可用调试器读取（H-06 的“溢出可观察”基础）。
-按验收文档要求，M1C **不用 DMA 掩盖**；若要 1 Mbaud 连续无丢，需要 RX DMA
-或调整 tty 回显期间的中断策略，二者单独评审。
+按验收文档要求，M1C **不用 DMA 掩盖**。
 
 ---
 

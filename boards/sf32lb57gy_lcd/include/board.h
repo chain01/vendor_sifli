@@ -48,7 +48,11 @@
  */
 
 #define BOARD_CONSOLE_USART           1
-#define BOARD_CONSOLE_BAUD            1000000
+#ifdef CONFIG_SF32_USART1_BAUD
+#  define BOARD_CONSOLE_BAUD          CONFIG_SF32_USART1_BAUD
+#else
+#  define BOARD_CONSOLE_BAUD          1000000
+#endif
 #define BOARD_CONSOLE_RX_PORT         0     /* GPIO port A */
 #define BOARD_CONSOLE_RX_PIN          18
 #define BOARD_CONSOLE_TX_PORT         0     /* GPIO port A */

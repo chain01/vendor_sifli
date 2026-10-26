@@ -139,15 +139,22 @@ boards/sf32lb57gy_lcd/src/sf32lb57gy_bringup.c
 `sf32_timer.c` 取代）。`board_app_initialize()` 现在挂载 `/proc`：挂载失败会
 打印错误并返回错误码，不静默成功。
 
-### 5.1 M1C 后仍继承的启动假设
+### 5.1 继承的运行前提（必须与“零 HAL 符号”分开登记）
 
-| 项目 | 状态 | 影响 |
-| --- | --- | --- |
-| PA18/PA19 pinmux | 未由 NuttX 配置（实测 pad `0x4F01` = DED_USART1_RXD/TXD，正确） | 若引导器改变引脚配置，控制台会失效；原生 pinmux 驱动列入 M1D |
-| USART1 内核时钟 48 MHz | 读回值，不编程 | 若前级改变时钟，BRR 会错 |
-| MPI2 XIP / PSRAM | 完全由引导器提供 | 本轮不读写 Flash、不使用 PSRAM |
+“镜像里没有 HAL 符号”只说明没有链接 SDK 代码，**不说明**运行时前提都由 NuttX 建立。
+下面这些前提仍由 ROM/引导器提供，必须单独登记（评审明确要求）：
 
-这三项都记录在 `docs/boot-contract.md`，不是代码里的静默桩。
+| 运行前提 | 谁提供 | 本轮状态 | 失效表现 | 计划 |
+| --- | --- | --- | --- | --- |
+| PA18/PA19 pinmux（USART1 RXD/TXD） | 引导器/ROM | 未由 NuttX 配置；实测 pad `0x4F01`（FSEL=1、上拉、输入使能）正确 | 控制台完全无输出 | M1D 原生 pinmux 两脚 |
+| USART1 内核时钟 = 48 MHz | 引导器/ROM 的 RCC 配置 | 只读回、不编程 | BRR 错 → 乱码 | M1D 一并核对 USART 时钟选择/门控 |
+| HCLK = 144 MHz（DLL1） | 引导器/ROM | 只读回、不编程 | tick 频率错 | 首版按固定频点使用，不改 PLL |
+| MPI2 XIP（`0x12200000` 就地执行） | 引导器 | 完全依赖 | 取指失败 | 不重配 Flash 时序 |
+| PSRAM | 引导器 | 未使用 | — | 首版不进入堆 |
+| USART1 在启动时可写（UE/TE） | 引导器 | 驱动现在自己写 M/BRR/使能 | — | 已由 `sf32_setup()` 接管 |
+
+前四项是**契约性假设**，不是代码占位：一旦引导器版本变化，它们会静默失效，
+因此启动契约里必须保持可核对（见 `docs/boot-contract.md` 第 6、8 节）。
 
 ---
 

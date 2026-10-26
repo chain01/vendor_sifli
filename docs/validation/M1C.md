@@ -52,10 +52,15 @@ nsh>
 | `HPSYS_RCC.CFGR.HDIV` | 1 | J-Link 读寄存器 |
 | **HCLK** | **144 MHz** | 上述 + tick 独立验证 |
 | USART1 内核时钟 | 48 MHz（`BRR = 0x30` @ 1 Mbaud） | 运行中读寄存器 |
+| USART1 `CR1`（setup 后） | `0x1000002D` = M=10（8 位）+ RXNEIE + UE/RE/TE | 运行中读寄存器 |
 
 > 重要修正：M1B 时我按 SDK 头注释把 DLL1 当成 192 MHz，导致 tick 慢 33%
 > （`sleep 1` 实测 1.40 s）。按 `DLL1CR` 解出 144 MHz 后，`sleep 60` 实测
 > 60.07 s（0.1%）。**寄存器值优先于注释。**
+>
+> `CR1` 的 M 字段是两位编码（`bf0_hal_uart.h`：6B=00、7B=01、8B=10、9B=11）。
+> 评审 R2 指出原实现"清零 M"实际选的是 6 位；现在显式写 `M=10`，
+> 运行中读回 `CR1=0x1000002D` 确认。
 
 ## 3. 系统 tick
 
@@ -77,54 +82,60 @@ nsh>
 
 ## 4. 内存与任务
 
-- 堆：`0x20003c60..0x20020000`，`free` 报告 total 114760 B / used 9008 / free 105752。
+- 堆：`0x20003fb8..0x20020000`，`free` 报告 total 114760 B / used 9008 / free 105752。
+  （初始 MSP 与堆起点是 **`0x20003fb8`**；M1B 镜像较小，当时是 `0x20003c60`，
+  评审指出不应沿用旧值。）
+- IRQ 栈：`g_intstackalloc = 0x200006a8`，`g_intstackalloc + 2048 = 0x20000ea8`。
+  运行中读回 **`MSPLIM = 0x200006a8`**，即 NuttX 设置的 IRQ 栈下界生效
+  （修复前被 BSP 二次清零成 0，见评审 R4）。
 - `ps` 显示 3 个对象：IDLE（PRI 0，FIFO）、hpwork（PRI 192，等信号量）、
   nsh_main（PRI 100，Running）。优先级与配置一致。
-- `/proc` 由 `board_app_initialize()` 挂载（`CONFIG_NSH_ARCHINIT=y` 触发），
-  挂载失败会打印错误并返回错误码，不静默吞掉。
+- `/proc` 由 `board_app_initialize()` 挂载（`CONFIG_NSH_ARCHINIT=y` 触发）；
+  挂载失败时保存 `errno`、返回负 errno 并打印错误（评审 R8）。
 
-## 5. 1 Mbaud 连续接收的丢字节（已量化）
+## 5. 1 Mbaud 连续接收的丢字节（已量化，仍未解决）
 
 | 输入方式 | 结果（驱动计数器） |
 | --- | --- |
-| 一次写入 9 字节（10 µs/字节） | `rxbytes=1, ore=1` → 丢 8 字节 |
-| 每次 2 字节 | 每批 `rxbytes=1, ore=1` |
+| 一次写入 9 字节（1 Mbaud） | `rxbytes=1, ore=1` → 丢 8 字节 |
+| 一次写入 3 字节（1 Mbaud） | 回显 `ac`（丢中间的 `b`） |
+| **一次写入 3 字节（115200）** | **回显 `ac`，仍然丢字** |
 | 字符间隔 ≥1 ms | 全部收到，`ore=0` |
 
-根因（两条都成立）：
+115200 实测（评审要求复验）：`BRR = 0x1A1`（= 417 → 48 MHz/417 = 115.1 kbaud），
+证明 `sf32_setup()` 确实生效；但**降速并没有解决问题**——丢失与"每次按键 tty 层
+发出多少字节"（回显 + `ESC[K` 重绘）成正比，而不是与字符时间成正比，所以
+115200 时每个字符 87 µs 反而更容易把后面的字符拖进阻塞窗口。
 
-1. **SF32LB57 USART 只有单字节 RDR，没有硬件 FIFO**（`usart.h` 里没有
-   RXFF/RXFT 位）。
-2. NuttX 的 tty 层在收到一个字符后，会在**关闭 RX 中断**的情况下做回显和行编辑，
-   这段时间长于 1 Mbaud 下的 10 µs 字符间隔，于是后续字节溢出。
+因此：**1 Mbaud 保持为默认**（与板级基线一致），115200 不作为缓解手段。
+驱动内置计数器 `g_sf32_usart1_rxbytes/ore/fe/ne/pe` 常驻 `.bss`，
+可用调试器读取（H-06 的"溢出可观察"基础）。
 
-计数器（`g_sf32_usart1_rxbytes/ore/fe/ne/pe`）常驻在 `.bss`，可用调试器读取，
-后续也可以挂到 `/proc`：这是 H-06“溢出可观察”的基础。
-
-**对使用的影响**：人工输入、以及按字符间隔发送的自动化（`console-capture.py
---char-delay 0.002`）无丢字节；一次性粘贴长行会丢字节。
-**不在 M1C 用 DMA 掩盖**：验收文档明确要求先证明最小中断路径正确，DMA/回环吞吐
-属 M1D 的专门测试入口。若最终要求 1 Mbaud 连续无丢，需要 RX DMA 或让 tty 层在
-回显期间保持 RX 中断使能，二者都要单独评审。
+按验收文档要求，本轮**不用 DMA 掩盖**。已知事实：USART 只有单字节 RDR、
+无 FIFO；tty 层在回显/行编辑期间存在关闭 RX 的窗口。**根因尚未被证明到可以
+下结论**（评审指出"整个回显都关闭 RX"证据不足），M1D 需要：
+固定序号/CRC 数据 + raw/no-echo 对照 + ISR 延迟与最长关中断时间测量。
 
 ## 6. 本轮新增/修改的驱动边界
 
 | 项目 | 状态 |
 | --- | --- |
-| USART1 波率/帧格式 | **驱动自己配置**（CR1.M/PCE/PS、CR2.STOP、BRR） |
+| USART1 波率/帧格式 | **驱动自己配置**（CR1.M=10 → 8 位、CR2.STOP、BRR） |
 | USART1 中断 | RXNE + 错误（CR3.EIE），NuttX IRQ 75，`irq_attach` |
 | `/dev/console` / `/dev/ttyS0` | 已注册（`arm_serialinit`） |
-| TX | 中断缓冲 + `txint`，`send()` 只写 TDR |
-| **PA18/PA19 pinmux** | **仍沿用引导器配置**（实测 pad=0x4F01，FSEL=1=DED_USART1_RXD/TXD）。原生 pinmux 驱动列入 M1D |
-| `up_putc` | 保留为 PANIC/早期路径的轮询出口 |
+| TX | 中断缓冲 + `txint`；`up_putc` 与 TX ISR 的 TXE 检查+写入已原子化（评审 R5） |
+| 早期初始化顺序 | `arm_earlyserialinit()` 移到 `.bss/.data/.ramfunc` 之后，并带运行期不变量检查（评审 R1） |
+| **PA18/PA19 pinmux** | **仍沿用引导器配置**（实测 pad=0x4F01，FSEL=1=DED_USART1_RXD/TXD）。评审认定这是**原生 console 初始化欠账**，M1D 补两脚 |
+| 诊断探针/阶段标记 | 已移到 `CONFIG_SF32_EARLY_DEBUG`（默认 n；本 defconfig 为 bring-up 打开） |
 
 ## 7. 验收项
 
 | ID | 状态 | 说明 |
 | --- | --- | --- |
-| H-01（50 次 RTS） | 部分 | 本轮 3 次 + M1B 4 次，全部进入 NSH/IDLE |
-| H-02（10 次断电冷启动） | NOT TESTED | 未做真正断电 |
-| H-03（命令 100 轮） | 部分 | 单轮 `uname/free/ps/echo/sleep` 通过 |
-| H-05（60 s tick ≤1%） | **PASS** | 60.07 s / 60 s = 0.1% |
-| H-06（1 Mbaud 1 MiB 回环） | NOT TESTED | 需专用测试入口；连续接收限制见第 5 节 |
+| H-01（50 次 RTS） | 部分 | **M1C 镜像 3 次** RTS 复位进入 NSH（M1B 的 4 次到 IDLE 属另一阶段，不合并计数）；未达 50 次 |
+| H-02（10 次断电冷启动） | NOT TESTED | 未做真正断电；对 R1 尤其关键 |
+| H-03（命令 100 轮） | 部分 | 单轮 `uname/free/ps/echo/sleep` 通过，未做 100 轮 |
+| H-05（60 s tick ≤1%） | **部分/初步** | `sleep 60` = 60.07 s 是主机墙钟单次观察；未做外部参考 + 3 次重复 + UART 活动期间持续调度 |
+| H-06（1 Mbaud 1 MiB 回环） | **已有失败证据** | 连续输入丢字节已实测（第 5 节）；1 MiB 专用回环未测 |
 | H-07/H-08/H-09 | NOT TESTED | 长稳、栈水位、异常注入属 M1D |
+| H-10 | 部分 | 每次写入都回读比对；保护区 hash 前后对照未做，逐次原始记录未归档到评审包 |

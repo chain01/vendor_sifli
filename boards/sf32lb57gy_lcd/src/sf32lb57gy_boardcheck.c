@@ -110,5 +110,8 @@ _Static_assert(BOARD_CONSOLE_RX_PIN == SF32LB57_CONSOLE_GPIO_PA18 &&
                BOARD_CONSOLE_TX_PIN == SF32LB57_CONSOLE_GPIO_PA19,
                "console pins must match PA18/PA19");
 
-_Static_assert(BOARD_CONSOLE_BAUD == 1000000,
-               "console baud must match the board baseline");
+/* The baud rate is a runtime setting (CONFIG_SF32_USART1_BAUD); only sanity
+ * check that it is usable at the measured 48 MHz USART clock. */
+
+_Static_assert(BOARD_CONSOLE_BAUD >= 9600 && BOARD_CONSOLE_BAUD <= 6000000,
+               "console baud must be within the USART range");

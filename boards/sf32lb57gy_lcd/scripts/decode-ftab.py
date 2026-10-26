@@ -157,8 +157,9 @@ def main():
         print("  FAIL: image length exceeds the partition")
         rc = 1
     if flags & DFU_FLAG_ENC:
-        print("  WARNING: image is flagged encrypted; NuttX must not write "
-              "a plain image here")
+        print("  FAIL: image is flagged encrypted; a plain NuttX image must not"
+              " be written here")
+        rc = 1
 
     for spec in args.image:
         path, addr = spec.rsplit("@", 1)
@@ -172,12 +173,28 @@ def main():
             print("  FAIL: image address does not match ftab[4].base")
             rc = 1
         msp, reset = struct.unpack_from("<II", img, 0)
+        msp_in_ram = 0x20000000 <= msp <= 0x20080000
+        msp_aligned = msp % 8 == 0
+        entry = reset & ~1
+        entry_in_window = 0x12000000 <= entry <= 0x12400000
         print("  vector[0] MSP   = 0x%08x (RAM? %s, 8B aligned? %s)"
-              % (msp, 0x20000000 <= msp <= 0x20080000, msp % 8 == 0))
+              % (msp, msp_in_ram, msp_aligned))
         print("  vector[1] reset = 0x%08x (Thumb? %s, in window? %s)"
-              % (reset, bool(reset & 1),
-                 0x12000000 <= (reset & ~1) <= 0x12400000))
+              % (reset, bool(reset & 1), entry_in_window))
+
+        # Any contract violation is a hard failure, not a printed observation
+        # (review issue R6).
+        if not msp_in_ram:
+            print("  FAIL: MSP is outside the RAM window")
+            rc = 1
+        if not msp_aligned:
+            print("  FAIL: MSP is not 8-byte aligned")
+            rc = 1
         if not (reset & 1):
+            print("  FAIL: reset vector has no Thumb bit")
+            rc = 1
+        if not entry_in_window:
+            print("  FAIL: reset vector is outside the HCPU image window")
             rc = 1
         # The stored length must at least cover the vector table; a much
         # longer length means trailing padding or stale metadata.

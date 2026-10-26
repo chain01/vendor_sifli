@@ -148,6 +148,11 @@ void sf32_early_console_probe(void)
 {
   uint32_t cr1;
 
+  /* Only meaningful as a bring-up aid (CONFIG_SF32_EARLY_DEBUG).  It must not
+   * be used as evidence that the driver initialised the port: the real setup
+   * runs in arm_earlyserialinit() after .data/.bss are valid.
+   */
+
   cr1 = getreg32(SF32LB57_USART1_CR1);
   if ((cr1 & (SF32LB57_USART_CR1_UE | SF32LB57_USART_CR1_TE)) !=
       (SF32LB57_USART_CR1_UE | SF32LB57_USART_CR1_TE))
@@ -155,7 +160,6 @@ void sf32_early_console_probe(void)
       putreg32(cr1 | SF32LB57_USART_CR1_UE | SF32LB57_USART_CR1_TE,
                SF32LB57_USART1_CR1);
     }
-
   /* Raw, un-gated output: this is the probe itself, so it must not be
    * suppressed by the CR1 check inside up_putc().
    */
@@ -180,28 +184,37 @@ void sf32_early_console_probe(void)
 
 void up_putc(int ch)
 {
-  uint32_t cr1 = getreg32(SF32LB57_USART1_CR1);
+  irqstate_t flags;
+  uint32_t cr1;
 
   /* If the previous stage did not leave the transmitter enabled there is no
    * safe way to emit a character without taking over pinmux/clock ownership
-   * (M1C).  Drop it instead of writing into a disabled peripheral.
+   * (M1D).  Drop it instead of writing into a disabled peripheral.
    */
 
+  cr1 = getreg32(SF32LB57_USART1_CR1);
   if ((cr1 & (SF32LB57_USART_CR1_UE | SF32LB57_USART_CR1_TE)) !=
       (SF32LB57_USART_CR1_UE | SF32LB57_USART_CR1_TE))
     {
       return;
     }
 
-  if (!sf32_usart_ready(SF32LB57_USART_ISR_TXE))
+  /* The driver's TX path runs from the USART interrupt, which shares TDR with
+   * this polled path.  "check TXE then write" must be atomic, otherwise the
+   * ISR can fill TDR in between and this write would clobber it.
+   */
+
+  flags = up_irq_save();
+  if (sf32_usart_ready(SF32LB57_USART_ISR_TXE))
     {
-      return;
+      putreg32((uint32_t)(ch & 0xff), SF32LB57_USART1_TDR);
     }
 
-  putreg32((uint32_t)(ch & 0xff), SF32LB57_USART1_TDR);
+  up_irq_restore(flags);
 
-  /* Wait for transmission complete so that a following reset/PANIC does not
-   * truncate the line.  Bounded for the same reason as above.
+  /* Wait for transmission complete with interrupts re-enabled: a long TC
+   * wait inside the critical section would block RX and cost input bytes.
+   * Bounded for the same reason as the TXE wait.
    */
 
   sf32_usart_ready(SF32LB57_USART_ISR_TC);

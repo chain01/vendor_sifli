@@ -9,7 +9,7 @@
 #
 # M1C configuration: native USART1 lower half (/dev/console + /dev/ttyS0) and
 # the ARMv8-M SysTick with the clock read back from the board
-# (HCLK = 192 MHz, USART1 clock = 48 MHz).
+# (HCLK = 144 MHz measured from DLL1CR.STG=5; USART1 clock = 48 MHz).
 #
 # Deliberately still disabled:
 #   - CONFIG_DEV_GPIO, LCD, touch, camera, storage  (no driver yet; enabling
@@ -48,8 +48,8 @@ CONFIG_HAVE_CXX=y
 CONFIG_IDLETHREAD_STACKSIZE=4096
 CONFIG_INIT_ENTRYPOINT="nsh_main"
 CONFIG_INTELHEX_BINARY=y
-CONFIG_NSH_FILEIOSIZE=512
 CONFIG_NSH_ARCHINIT=y
+CONFIG_NSH_FILEIOSIZE=512
 CONFIG_NSH_READLINE=y
 CONFIG_PREALLOC_TIMERS=4
 CONFIG_RAM_SIZE=131072
@@ -58,6 +58,10 @@ CONFIG_RAW_BINARY=y
 CONFIG_RR_INTERVAL=200
 CONFIG_SCHED_HPWORK=y
 CONFIG_SCHED_HPWORKPRIORITY=192
+# Bring-up build: keep the early USART probe and boot markers until the console
+# driver has been re-validated end to end.  Default is 'n' for normal builds.
+CONFIG_SF32_EARLY_DEBUG=y
+CONFIG_SF32_USART1_BAUD=1000000
 CONFIG_STANDARD_SERIAL=y
 CONFIG_START_DAY=26
 CONFIG_START_MONTH=10

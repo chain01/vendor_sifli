@@ -52,6 +52,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <errno.h>
+#include <syslog.h>
 #include <debug.h>
 
 #include <nuttx/arch.h>
@@ -166,6 +167,10 @@ volatile uint32_t g_sf32_usart1_fe;
 volatile uint32_t g_sf32_usart1_ne;
 volatile uint32_t g_sf32_usart1_ore;
 
+/* True once arm_earlyserialinit() programmed the port successfully. */
+
+static bool g_usart1_early_ok;
+
 static struct sf32_usart_s g_usart1_priv =
 {
   .base  = SF32LB57_USART1_BASE,
@@ -260,12 +265,16 @@ static int sf32_setup(struct uart_dev_s *dev)
   sf32_putreg(priv, SF32LB57_USART_CR1_OFFSET,
               cr1 & ~SF32LB57_USART_CR1_UE);
 
-  /* 8 data bits, no parity, one stop bit, no flow control. */
+  /* 8 data bits, no parity, one stop bit, no flow control.  The word length
+   * field is two bits wide and 8 bits is encoded as M=10, so it must be set
+   * explicitly - leaving it at zero would select 6-bit frames.
+   */
 
-  cr1 &= ~(SF32LB57_USART_CR1_M |
+  cr1 &= ~(SF32LB57_USART_CR1_M_MASK |
            SF32LB57_USART_CR1_PCE |
            SF32LB57_USART_CR1_PS  |
            SF32LB57_USART_CR1_OVER8);
+  cr1 |= SF32LB57_USART_CR1_M_8B;
   cr1 &= ~(SF32LB57_USART_CR1_RXNEIE |
            SF32LB57_USART_CR1_TXEIE  |
            SF32LB57_USART_CR1_PEIE);
@@ -586,7 +595,44 @@ static int sf32_interrupt(int irq, void *context, void *arg)
 #ifdef USE_EARLYSERIALINIT
 void arm_earlyserialinit(void)
 {
-  sf32_setup(&CONSOLE_DEV);
+  struct sf32_usart_s *priv;
+  int ret;
+
+  /* Called from __start() *after* .bss/.data are initialised, so the driver
+   * state is valid here.  Verify that invariant instead of trusting the call
+   * site: if this ever runs before the copy loops, priv->base/clock are stale
+   * RAM and the port would be programmed through a bogus pointer (review
+   * issue R1).  arm_lowputs() only needs the UART registers, so it can report
+   * the problem even in that case.
+   */
+
+  if (CONSOLE_DEV.priv == NULL)
+    {
+      arm_lowputs("\r\nSF32:ERROR early serial before data init\r\n");
+      return;
+    }
+
+  priv = (struct sf32_usart_s *)CONSOLE_DEV.priv;
+  if (priv->base != SF32LB57_USART1_BASE || priv->clock != BOARD_CONSOLE_CLOCK)
+    {
+      arm_lowputs("\r\nSF32:ERROR early serial state not initialised\r\n");
+      return;
+    }
+
+  ret = sf32_setup(&CONSOLE_DEV);
+  if (ret < 0)
+    {
+      g_usart1_early_ok = false;
+
+      /* arm_lowputs() only needs the UART registers, so it still works when
+       * the driver setup failed.
+       */
+
+      arm_lowputs("\r\nSF32:ERROR early USART1 setup failed\r\n");
+      return;
+    }
+
+  g_usart1_early_ok = true;
 }
 #endif
 
@@ -604,4 +650,15 @@ void arm_serialinit(void)
   uart_register("/dev/console", &CONSOLE_DEV);
 #endif
   uart_register("/dev/ttyS0", &TTYS0_DEV);
+
+  if (!g_usart1_early_ok)
+    {
+      /* The tty upper half skips setup() for a console that was already
+       * "initialised" at boot, so a silent failure here would leave the
+       * console unconfigured for the whole run.
+       */
+
+      syslog(LOG_ERR, "SF32: console registered without a successful"
+                      " early USART1 setup\n");
+    }
 }
