@@ -118,6 +118,19 @@ config SF32_GPIO
 		CONFIG_DEV_GPIO still fails the build on purpose, so a
 		configuration cannot mistake this for finished GPIO support.
 
+config SF32_I2C
+	bool "SF32 I2C1 master (M2-A2)"
+	default n
+	depends on ARCH_CHIP_SF32LB57
+	---help---
+		Brings I2C1 up: HPSYS clock gate, controller reset, PA22/PA23
+		routing and the 100 kHz timing, with a readback check on every
+		programmed value.
+
+		Step 1 only: no START, address or data phase yet.  Enabling this
+		option proves the block is clocked and correctly programmed, not
+		that I2C transfers work.
+
 config SF32_UART_TEST
 	bool "Raw single-consumer USART measurement harness (H-06)"
 	default n

@@ -51,6 +51,7 @@
 
 #include "sf32_pinmux.h"
 #include "include/sf32_gpio.h"
+#include "include/sf32_i2c.h"
 
 /****************************************************************************
  * Public Functions
@@ -130,6 +131,34 @@ int board_app_initialize(uintptr_t arg)
     if (intn < 0)
       {
         syslog(LOG_ERR, "SF32: M2-A1 PA21 read failed: %d\n", -intn);
+      }
+  }
+#endif
+
+#ifdef CONFIG_SF32_I2C
+  /* M2-A2 step 1: clock the controller, route PA22/PA23 and program 100 kHz.
+   * The readbacks are logged so the values can be compared with the SDK's
+   * expected programming; a mismatch is a failure, not a warning.
+   */
+
+  {
+    struct sf32_i2c_state_s i2c;
+
+    memset(&i2c, 0, sizeof(i2c));
+    ret = sf32_i2c1_init(100000, &i2c);
+    if (ret < 0)
+      {
+        syslog(LOG_ERR, "SF32: I2C1 init failed: %d\n", -ret);
+      }
+    else
+      {
+        syslog(LOG_INFO,
+               "SF32:M2A i2c1 cr=0x%08lx lcr=0x%08lx flv=%lu sr=0x%08lx "
+               "enr1=0x%08lx pa22=0x%08lx pa23=0x%08lx\n",
+               (unsigned long)i2c.cr, (unsigned long)i2c.lcr,
+               (unsigned long)i2c.flv, (unsigned long)i2c.sr,
+               (unsigned long)i2c.enr1, (unsigned long)i2c.pad22,
+               (unsigned long)i2c.pad23);
       }
   }
 #endif

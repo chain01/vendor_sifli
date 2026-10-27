@@ -73,3 +73,49 @@ NACK/超时返回有限且可诊断；`0x10` 读到 `0x23`。
 以上把 M2-A2 的初始化部分定死到“照抄公式 + 展开 RCC 位”。剩下的主机事务状态机
 （START / 地址 / DNR / FIFO / SR 标志）仍需逐条对照 `HAL_I2C_Master_Transmit` 与
 `HAL_I2C_Master_Receive` 实现后再上板；在读到 AW9523 的 ID 之前，不声称 I²C 可用。
+
+## M2-A2 步骤 1：I²C1 控制器与引脚路由（已完成）
+
+改动：`chips/sf32/include/sf32_i2c.h` + `sf32_i2c.c`（`sf32_i2c1_init()`），
+`configs/i2c`，板级 `board_app_initialize()` 在 `CONFIG_SF32_I2C` 下调用并打印回读值。
+
+顺序照搬 SDK HAL（`bf0_hal_i2c.c: HAL_I2C_Init`）：
+**时钟门控 → 控制器复位 → 引脚路由 → CR → LCR → SAR**，每一步都回读核对，
+不符返回 `-EIO`（不是只打一行警告）。
+
+过程中确认的两条关键事实：
+
+1. **57x 没有 PINR 路由寄存器**（`hpsys_cfg.h: HPSYS_CFG_PINR_SIZE = 0`）。
+   引脚功能由 pad 的 FSEL 字段直接选择，值就是 `PIN_MATRIX_FUNC_LIST` 里的功能号：
+   **I2C1_SCL = 16、I2C1_SDA = 17**（`bf0_pin_const.h` 的
+   `PIN_MATRIX_PINMUX_ENUM_DEF(pad, func)` 把 pad 与功能号写进 FSEL）。
+   这解释了为什么 PA22/PA23 的专用功能表里没有 I²C —— 它们是矩阵功能，不是专用功能。
+2. RCC：`HPSYS_RCC` 基址 `0x50000000`，`RSTR1 +0x00`、`ENR1 +0x08`，
+   I2C1 为 **ENR1 bit 27**（`hpsys_rcc.h:257`）。
+
+板上结果（镜像 `5aa54fa1…`，构建 `evidence/build-sf32lb57gy-lcd-i2c-20261027T004240Z-373`）：
+
+```
+SF32:M2A pads PA21=0x00000f00 PA22=0x00000f00 PA23=0x00000f00 intn=1
+SF32:M2A i2c1 cr=0x00000009 lcr=0x081ddbff flv=237 sr=0x00000000 enr1=0x1887fc17 pa22=0x00004f10 pa23=0x00004f11
+```
+
+逐项核对：
+
+| 项 | 观测 | 说明 |
+| --- | --- | --- |
+| `cr = 0x9` | MODE=01（FS）+ SCLE(bit3) | 与 HAL 主机模式写入一致 |
+| `flv = 237` | `((48e6+50e3)/100e3 - 7 + 1)/2` | 100 kHz，公式与 SDK 相同 |
+| `sr = 0` | 无 NACK/BUSY 标志 | 块已使能且空闲 |
+| `enr1 = 0x1887fc17` | bit27 = 1 | I2C1 时钟门控已开且保持 |
+| `pa22 = 0x4f10` | FSEL=16 + PE/PS/IE/IS/DS | I2C1_SCL 路由生效 |
+| `pa23 = 0x4f11` | FSEL=17 | I2C1_SDA 路由生效 |
+
+**边界**：这一步只证明“控制器被正确上电、引脚被正确路由、时序寄存器写对”。
+没有 START、没有地址、没有数据；在 AW9523 的 ID 读出来之前，I²C 仍算未通过。
+
+### M2-A2 步骤 2（下一步）
+
+需要逐条对照 `bf0_hal_i2c.c` 的主机事务实现：`TCR`/`DBR`/`DNR`/`ATR` 的用法与
+`SR` 的 START/STOP/NACK/DONE 标志、超时与总线恢复（`LCR.SLV` 的软复位路径）。
+验收仍是 P-I2C-01：100 kHz 下写地址 + 重复 START 读 ≥1000 次无错，`0x10` 读到 `0x23`。

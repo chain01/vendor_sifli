@@ -50,6 +50,13 @@ if(CONFIG_SF32_UART_TEST)
   list(APPEND SRCS sf32_uarttest.c)
 endif()
 
+# M2-A2: I2C1 master.  Step 1 is clock/pin/timing only; the transaction state
+# machine is added with the next commit.
+
+if(CONFIG_SF32_I2C)
+  list(APPEND SRCS sf32_i2c.c)
+endif()
+
 # System tick: generic ARMv8-M SysTick with the measured core clock.
 
 if(CONFIG_TIMER_ARCH)
