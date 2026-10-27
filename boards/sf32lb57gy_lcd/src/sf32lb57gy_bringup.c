@@ -205,10 +205,11 @@ int board_app_initialize(uintptr_t arg)
     sf32_dmarx_stats(&dma);
 
     syslog(LOG_INFO,
-           "SF32:DMARX pos=%lu wraps=%lu half=%lu full=%lu err=%lu\n",
+           "SF32:DMARX pos=%lu wraps=%lu half=%lu full=%lu irqs=%lu "
+           "err=%lu\n",
            (unsigned long)pos, (unsigned long)wraps,
            (unsigned long)dma.half, (unsigned long)dma.full,
-           (unsigned long)dma.errors);
+           (unsigned long)dma.irqs, (unsigned long)dma.errors);
 
     off = snprintf(line, sizeof(line), "SF32:DMARX data=");
     for (i = 0; i < 24 && i < (int)pos && off < (int)sizeof(line) - 4; i++)

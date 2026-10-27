@@ -24,6 +24,7 @@ struct sf32_dmarx_stats_s
   uint32_t full;      /* transfer-complete interrupts                    */
   uint32_t wraps;     /* total wrap events (half + full)                 */
   uint32_t errors;    /* DMA transfer errors                             */
+  uint32_t irqs;      /* handler entries                                 */
   uint32_t size;      /* buffer size in use                              */
 };
 

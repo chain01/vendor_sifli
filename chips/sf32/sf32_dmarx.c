@@ -79,6 +79,19 @@
 #define SF32_DMAC_ISR         0x000
 #define SF32_DMAC_IFCR        0x004
 #define SF32_DMAC_CH_BASE(n)  (0x008 + ((n) - 1) * 0x14)
+
+/* Channel register offsets, in struct order after CCR:
+ *   CCR     +0x00
+ *   CNDTR   +0x04
+ *   CPAR    +0x08   peripheral address (source when DIR=0)
+ *   CM0AR   +0x0c   memory address     (destination when DIR=0)
+ *   CBSR    +0x10
+ */
+
+#define SF32_DMAC_CH_CCR      0x00
+#define SF32_DMAC_CH_CNDTR    0x04
+#define SF32_DMAC_CH_CPAR     0x08
+#define SF32_DMAC_CH_CM0AR    0x0c
 #define SF32_DMAC_CSELR1      0x0a8
 #define SF32_DMAC_CSELR2      0x0ac
 
@@ -122,6 +135,7 @@ static volatile uint32_t g_dmarx_wraps;      /* half/full events seen         */
 static volatile uint32_t g_dmarx_half;       /* half events                   */
 static volatile uint32_t g_dmarx_full;       /* transfer-complete events      */
 static volatile uint32_t g_dmarx_errors;     /* DMA transfer errors           */
+static volatile uint32_t g_dmarx_irqs;       /* handler entries               */
 static uint32_t          g_dmarx_size;
 
 /****************************************************************************
@@ -142,6 +156,8 @@ static int sf32_dmarx_interrupt(int irq, void *context, void *arg)
 {
   uint32_t isr = sf32_dmac_getreg(SF32_DMAC_ISR);
   uint32_t flags = isr & SF32_DMAC_IFCR_CH7;
+
+  g_dmarx_irqs++;
 
   if (flags == 0)
     {
@@ -194,6 +210,7 @@ int sf32_dmarx_start(uint32_t size)
   g_dmarx_half = 0;
   g_dmarx_full = 0;
   g_dmarx_errors = 0;
+  g_dmarx_irqs = 0;
 
   ret = irq_attach(SF32_DMARX_IRQ, sf32_dmarx_interrupt, NULL);
   if (ret < 0)
@@ -220,18 +237,20 @@ int sf32_dmarx_start(uint32_t size)
   ccr = SF32_DMAC_CCR_MINC | SF32_DMAC_CCR_CIRC |
         SF32_DMAC_CCR_HTIE | SF32_DMAC_CCR_TCIE;
 
-  sf32_dmac_putreg(SF32_DMAC_CH_BASE(SF32_DMAC_CH) + 0x0c,
+  sf32_dmac_putreg(SF32_DMAC_CH_BASE(SF32_DMAC_CH) + SF32_DMAC_CH_CPAR,
                    SF32LB57_USART1_BASE + SF32LB57_USART_RDR_OFFSET);
-  sf32_dmac_putreg(SF32_DMAC_CH_BASE(SF32_DMAC_CH) + 0x08,
+  sf32_dmac_putreg(SF32_DMAC_CH_BASE(SF32_DMAC_CH) + SF32_DMAC_CH_CM0AR,
                    (uint32_t)(uintptr_t)g_dmarx_buffer);
-  sf32_dmac_putreg(SF32_DMAC_CH_BASE(SF32_DMAC_CH) + 0x04, size);
+  sf32_dmac_putreg(SF32_DMAC_CH_BASE(SF32_DMAC_CH) + SF32_DMAC_CH_CNDTR,
+                   size);
 
   /* Enable the USART's DMA receive request, then the channel. */
 
   modifyreg32(SF32LB57_USART1_BASE + SF32LB57_USART_CR3_OFFSET, 0,
               SF32_UART_CR3_DMAR);
 
-  sf32_dmac_putreg(SF32_DMAC_CH_BASE(SF32_DMAC_CH), ccr | SF32_DMAC_CCR_EN);
+  sf32_dmac_putreg(SF32_DMAC_CH_BASE(SF32_DMAC_CH) + SF32_DMAC_CH_CCR,
+                   ccr | SF32_DMAC_CCR_EN);
   return OK;
 }
 
@@ -239,15 +258,16 @@ void sf32_dmarx_stop(void)
 {
   modifyreg32(SF32LB57_USART1_BASE + SF32LB57_USART_CR3_OFFSET,
               SF32_UART_CR3_DMAR, 0);
-  modifyreg32(SF32_DMAC1_BASE + SF32_DMAC_CH_BASE(SF32_DMAC_CH),
-              SF32_DMAC_CCR_EN, 0);
+  modifyreg32(SF32_DMAC1_BASE + SF32_DMAC_CH_BASE(SF32_DMAC_CH) +
+              SF32_DMAC_CH_CCR, SF32_DMAC_CCR_EN, 0);
   up_disable_irq(SF32_DMARX_IRQ);
   irq_detach(SF32_DMARX_IRQ);
 }
 
 uint32_t sf32_dmarx_position(uint32_t *wraps)
 {
-  uint32_t remaining = sf32_dmac_getreg(SF32_DMAC_CH_BASE(SF32_DMAC_CH) + 0x04);
+  uint32_t remaining = sf32_dmac_getreg(SF32_DMAC_CH_BASE(SF32_DMAC_CH) +
+                                        SF32_DMAC_CH_CNDTR);
   uint32_t produced;
 
   if (remaining > g_dmarx_size)
@@ -276,6 +296,7 @@ void sf32_dmarx_stats(struct sf32_dmarx_stats_s *out)
   out->full   = g_dmarx_full;
   out->wraps  = g_dmarx_wraps;
   out->errors = g_dmarx_errors;
+  out->irqs   = g_dmarx_irqs;
   out->size   = g_dmarx_size;
 }
 
