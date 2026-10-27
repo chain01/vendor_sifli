@@ -76,6 +76,13 @@
 #define SF32LB57_USART_CR1_UE       (1 << 0)
 #define SF32LB57_USART_CR1_RE       (1 << 2)
 #define SF32LB57_USART_CR1_TE       (1 << 3)
+/* Idle-line interrupt, bit 4.  Source: SiFli-SDK drivers/cmsis/Include/
+ * usart.h: USART_CR1_IDLEIE_Pos = 4.  Needed by the DMA receive path to
+ * deliver short packets that never cross a half/full boundary.
+ */
+
+#define SF32LB57_USART_CR1_IDLEIE   (1 << 4)
+
 #define SF32LB57_USART_CR1_RXNEIE   (1 << 5)
 #define SF32LB57_USART_CR1_TXEIE    (1 << 7)
 #define SF32LB57_USART_CR1_PEIE     (1 << 8)

@@ -287,3 +287,32 @@ dump_tasks: irq 1076/2048 (52.5%) IDLE 736/4072 hpwork 392/4024 nsh_main 808/404
 
 诊断镜像与配置：`configs/dmarx`（`CONFIG_SF32_UART_DMARX=y`），构建
 `evidence/build-sf32lb57gy-lcd-dmarx-20261027T034606Z-896`。
+
+### 1.13 DMA 接收接入 NuttX（console 已在 DMA 上工作）
+
+在 §1.12 的基础上把 DMA 数据接入 NuttX 串口环形缓冲：
+
+| 部分 | 实现 |
+| --- | --- |
+| 交付 | `sf32_dmarx_deliver()`：按 `wraps*size + pos` 取生产位置，写入 `dev->recv` 环形缓冲；环形满时计 `dropped`；落后超过一个缓冲时计 `overwrite` 并显式跳过（不重放过期数据） |
+| 短包 | `CR1.IDLEIE`（bit 4，SDK usart.h:45）+ ISR 清 `IDLECF` 后交付；否则 31 字节那种突发在跨过半满边界前不会被交付 |
+| 归属 | `DMAR` 置位后 ISR 不再读 RDR（会偷走 DMA 字节），只处理 IDLE/错误 |
+| 启动 | `arm_serialinit()` 注册设备后启动 DMA；启动失败 `PANIC()`，不降级冒充成功 |
+
+板上验证（镜像 `3fdde74b`）：
+
+```
+SFBL
+SF32: USART1 receive on DMA (2048 byte ring)
+NuttShell (NSH)
+nsh> uname -a
+NuttX 0.0.0 b4422404 Oct 27 2026 12:51:46 arm sf32lb57gy-lcd
+```
+
+`uname -a` 只有 9 字节，没有跨任何半满/全满边界，所以这条同时证明 **IDLE 短包路径**
+生效。证据：`evidence/hw-dmarx-20261027/console-over-dma.txt`。
+
+**注意边界**：这证明"console 输入可以走 DMA 并正常工作"，**不等于** H-06 通过。
+H-06 仍需在 DMA 路径上重跑双向各 1 MiB 的序号/CRC 数据，并覆盖跨半缓冲、回绕、
+持续流和故意过载恢复；`dropped/overwrite` 计数要在那些场景里读出来。
+另外 `CONFIG_SF32_UART_DMARX` 目前只在该诊断镜像启用，正式 `configs/nsh` 仍是 PIO。

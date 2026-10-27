@@ -64,6 +64,9 @@
 #include "arm_internal.h"
 #include "sf32_pinmux.h"
 #include "include/sf32_serial.h"
+#ifdef CONFIG_SF32_UART_DMARX
+#include "include/sf32_dmarx.h"
+#endif
 #include "sf32lb57x/sf32lb57_irq.h"
 #include "sf32lb57x/sf32lb57_usart.h"
 
@@ -461,6 +464,14 @@ static void sf32_rxint(struct uart_dev_s *dev, bool enable)
   if (enable)
     {
       cr1 |= SF32LB57_USART_CR1_RXNEIE;
+#ifdef CONFIG_SF32_UART_DMARX
+      /* Short packets must still be delivered promptly; the DMA
+       * half/full events alone would hold a 31-byte burst until
+       * the next boundary (measured: no event at all).
+       */
+
+      cr1 |= SF32LB57_USART_CR1_IDLEIE;
+#endif
       cr3 |= SF32LB57_USART_CR3_EIE;
     }
   else
@@ -585,6 +596,98 @@ static bool sf32_txempty(struct uart_dev_s *dev)
 }
 
 /****************************************************************************
+ * Name: sf32_dmarx_deliver
+ *
+ * Description:
+ *   Move whatever the DMA has produced since the last call into the NuttX
+ *   receive ring.  Runs in interrupt context: no printing, no waiting.
+ *
+ *   The producer position is "wraps * size + pos".  A consumer that falls more
+ *   than one buffer behind cannot be detected from the index alone, so a gap
+ *   larger than the buffer is treated as an overwrite: those bytes are counted
+ *   and skipped instead of silently replayed as if they were current.
+ *
+ ****************************************************************************/
+
+#ifdef CONFIG_SF32_UART_DMARX
+static volatile uint32_t g_dmarx_consumed;  /* bytes taken out of the buffer */
+static volatile uint32_t g_dmarx_dropped;   /* bytes lost to ring overflow   */
+static volatile uint32_t g_dmarx_overwrite; /* times the producer lapped us  */
+
+static void sf32_dmarx_deliver(struct uart_dev_s *dev)
+{
+  struct uart_buffer_s *rxbuf = &dev->recv;
+  uint32_t wraps;
+  uint32_t pos = sf32_dmarx_position(&wraps);
+  uint32_t produced = wraps * CONFIG_SF32_UART_DMARX_BUFSIZE + pos;
+  uint32_t available;
+  uint32_t delivered = 0;
+  irqstate_t flags;
+
+  available = produced - g_dmarx_consumed;
+
+  if (available > CONFIG_SF32_UART_DMARX_BUFSIZE)
+    {
+      /* The consumer was lapped: the oldest bytes are already gone.  Skip
+       * them explicitly rather than delivering stale data.
+       */
+
+      g_dmarx_overwrite++;
+      g_dmarx_consumed = produced - CONFIG_SF32_UART_DMARX_BUFSIZE;
+      available = CONFIG_SF32_UART_DMARX_BUFSIZE;
+    }
+
+  flags = uart_spinlock(dev, false);
+
+  while (available > 0)
+    {
+      uint32_t head = rxbuf->head;
+      uint32_t tail = rxbuf->tail;
+      uint32_t free;
+      uint32_t chunk;
+      uint32_t offset;
+      uint32_t i;
+
+      free = (head >= tail) ? (rxbuf->size - 1 - (head - tail))
+                            : (tail - head - 1);
+      if (free == 0)
+        {
+          g_dmarx_dropped += available;
+          g_dmarx_consumed += available;
+          break;
+        }
+
+      chunk = available < free ? available : free;
+
+      /* Wrap the copy at the DMA buffer end as well as at the ring end. */
+      offset = g_dmarx_consumed % CONFIG_SF32_UART_DMARX_BUFSIZE;
+      if (offset + chunk > CONFIG_SF32_UART_DMARX_BUFSIZE)
+        {
+          chunk = CONFIG_SF32_UART_DMARX_BUFSIZE - offset;
+        }
+
+      for (i = 0; i < chunk; i++)
+        {
+          rxbuf->buffer[head] = sf32_dmarx_peek(offset + i);
+          head = (head + 1 < rxbuf->size) ? head + 1 : 0;
+        }
+
+      rxbuf->head = head;
+      g_dmarx_consumed += chunk;
+      available -= chunk;
+      delivered += chunk;
+    }
+
+  uart_spinunlock(dev, false, flags);
+
+  if (delivered > 0)
+    {
+      uart_datareceived(dev);
+    }
+}
+#endif
+
+/****************************************************************************
  * Name: sf32_interrupt
  *
  * Description:
@@ -678,8 +781,31 @@ static int sf32_interrupt(int irq, void *context, void *arg)
           progress = true;
         }
 
+#ifdef CONFIG_SF32_UART_DMARX
+      if ((isr & SF32LB57_USART_ISR_IDLE) != 0)
+        {
+          /* Idle line: the packet stopped short of a half/full boundary.
+           * Clear IDLECF and hand over what arrived.
+           */
+
+          sf32_putreg(priv, SF32LB57_USART_ICR_OFFSET,
+                      SF32LB57_USART_ICR_IDLECF);
+          sf32_dmarx_deliver(dev);
+          progress = true;
+        }
+#endif
+
       if ((isr & SF32LB57_USART_ISR_RXNE) != 0)
         {
+#ifdef CONFIG_SF32_UART_DMARX
+          /* The DMA owns RDR once DMAR is set; reading it here would steal
+           * bytes from the DMA stream.
+           */
+
+          if ((sf32_getreg(priv, SF32LB57_USART_CR3_OFFSET) &
+               (1u << 6)) == 0)
+#endif
+            {
 #ifdef CONFIG_SF32_UART_TEST
           {
             uint32_t t0 = up_perf_gettime();
@@ -695,7 +821,8 @@ static int sf32_interrupt(int irq, void *context, void *arg)
             g_sf32_usart1_recvsum += up_perf_gettime() - t0;
           }
 #else
-          uart_recvchars(dev);
+              uart_recvchars(dev);
+            }
 #endif
           progress = true;
         }
@@ -872,6 +999,22 @@ void arm_serialinit(void)
   uart_register("/dev/console", &CONSOLE_DEV);
 #endif
   uart_register("/dev/ttyS0", &TTYS0_DEV);
+
+#ifdef CONFIG_SF32_UART_DMARX
+  /* Hand the receive path to the DMA.  From here on the USART ISR no longer
+   * reads RDR for data (only IDLE and errors); the DMA fills its circular
+   * buffer and the ISR moves bytes into the NuttX ring.
+   */
+
+  if (sf32_dmarx_start(CONFIG_SF32_UART_DMARX_BUFSIZE) < 0)
+    {
+      _err("FATAL: USART1 receive DMA could not be started\n");
+      PANIC();
+    }
+
+  syslog(LOG_INFO, "SF32: USART1 receive on DMA (%u byte ring)\n",
+         CONFIG_SF32_UART_DMARX_BUFSIZE);
+#endif
 }
 
 /****************************************************************************
