@@ -112,5 +112,11 @@ CONFIG_DEBUG_FULLOPT=y
 
 # Receive through DMAC1 channel 7 (2 KiB circular buffer, IDLE for short
 # packets).  See chips/sf32/sf32_dmarx.c for the register facts.
+#
+# The NuttX ring must be larger than one delivery slice: with a 1 KiB ring and
+# a 1 KiB slice every delivery filled the ring exactly, and the next event then
+# stopped on a full ring (measured: dfull=69, dmaovr=37 in a 32 KiB run).
 CONFIG_SF32_UART_DMARX=y
 CONFIG_SF32_UART_DMARX_BUFSIZE=2048
+CONFIG_SF32_UART_DMARX_SLICE=512
+CONFIG_SF32_USART1_RXBUFSIZE=4096
