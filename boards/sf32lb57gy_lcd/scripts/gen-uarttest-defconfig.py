@@ -86,7 +86,7 @@ for name, (baud, note) in variants.items():
     out.write("\nCONFIG_SF32_USART1_BAUD=%d\n" % baud)
     out.write(tail_common)
 
-    if name.endswith("-dma"):
+    if "-dma" in name:
         out.write("""
 # Receive through DMAC1 channel 7 (2 KiB circular buffer, IDLE for short
 # packets).  See chips/sf32/sf32_dmarx.c for the register facts.

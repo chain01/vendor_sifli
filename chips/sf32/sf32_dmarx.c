@@ -66,6 +66,7 @@
 
 #include "arm_internal.h"
 #include "include/sf32_dmarx.h"
+#include "include/sf32_serial.h"
 #include "sf32lb57x/sf32lb57_irq.h"
 #include "sf32lb57x/sf32lb57_usart.h"
 
@@ -181,11 +182,18 @@ static int sf32_dmarx_interrupt(int irq, void *context, void *arg)
       g_dmarx_errors++;
     }
 
-  /* Write-one-to-clear.  Order matters: clear first, then let the consumer see
-   * the new wrap count.
+  /* Clear first: the wrap count and the buffer position must be consistent
+   * before the consumer looks at them.
    */
 
   sf32_dmac_putreg(SF32_DMAC_IFCR, flags);
+
+  /* Hand the new bytes to the serial layer.  This is the event that used to be
+   * missing: delivery only happened on idle-line interrupts, so a continuous
+   * stream was delivered once per burst instead of every half buffer.
+   */
+
+  sf32_usart1_dma_event();
   return OK;
 }
 

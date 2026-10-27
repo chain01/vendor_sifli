@@ -162,6 +162,9 @@ struct ut_run_s
   uint32_t tx_written;          /* bytes accepted by write() this run      */
   uint32_t tx_lost;             /* bytes the port never took (B2)          */
   uint32_t tx_failures;         /* write attempts that gave up             */
+  uint32_t rd_calls;            /* read() calls that returned data or EAGAIN */
+  uint32_t rd_max;              /* largest single read() return            */
+  uint32_t rd_eagain;           /* read() calls that returned EAGAIN       */
   const char *reason;           /* why the run ended                       */
   int64_t  start_ms;
   int64_t  last_ms;
@@ -385,6 +388,8 @@ static void ut_report(const char *tag)
 
   ut_reply("UT DRV rdr=%lu app=%lu swdrop=%lu tx=%lu txw=%lu txlost=%lu "
            "txfail=%lu ore=%lu fe=%lu ne=%lu pe=%lu dma=%lu dmadrop=%lu "
+           "rdcalls=%lu rdmax=%lu rdeagain=%lu dcalls=%lu "
+           "dfull=%lu drxint=%lu "
            "dmaovr=%lu firsterr=0x%08lx "
            "rxoff=%lu rxon=%lu isr=%lu",
            (unsigned long)st.rdr_reads, (unsigned long)app,
@@ -394,6 +399,10 @@ static void ut_report(const char *tag)
            (unsigned long)st.fe, (unsigned long)st.ne,
            (unsigned long)st.pe, (unsigned long)st.dmarx_bytes,
            (unsigned long)st.dmarx_dropped,
+           (unsigned long)g_run.rd_calls, (unsigned long)g_run.rd_max,
+           (unsigned long)g_run.rd_eagain,
+           (unsigned long)st.dmarx_calls, (unsigned long)st.dmarx_ringfull,
+           (unsigned long)st.dmarx_rxint,
            (unsigned long)st.dmarx_overwrite,
            (unsigned long)st.first_error,
            (unsigned long)st.rxint_off, (unsigned long)st.rxint_on,
@@ -428,6 +437,9 @@ static void ut_run_start(const char *mode, uint32_t expected, int stall_ms)
   g_run.tx_written = 0;
   g_run.tx_lost = 0;
   g_run.tx_failures = 0;
+  g_run.rd_calls = 0;
+  g_run.rd_max = 0;
+  g_run.rd_eagain = 0;
   g_run.reason    = NULL;
   g_run.have_seq  = false;
   g_run.next_seq  = 0;
@@ -853,14 +865,25 @@ static int ut_refill(int timeout_ms)
    */
 
   n = read(g_fd, g_rxchunk, sizeof(g_rxchunk));
+  g_run.rd_calls++;
   if (n <= 0)
     {
+      if (n < 0 && errno == EAGAIN)
+        {
+          g_run.rd_eagain++;
+        }
+
       if (n < 0 && (errno == EAGAIN || errno == EINTR))
         {
           usleep((useconds_t)timeout_ms * 100);
         }
 
       return 0;
+    }
+
+  if ((uint32_t)n > g_run.rd_max)
+    {
+      g_run.rd_max = (uint32_t)n;
     }
 
   for (i = 0; i < n; i++)

@@ -94,6 +94,9 @@ struct sf32_usart_stats_s
   uint32_t dmarx_bytes;      /* bytes moved from the DMA buffer to the ring  */
   uint32_t dmarx_dropped;    /* bytes the ring could not take                */
   uint32_t dmarx_overwrite;  /* times the producer lapped the consumer       */
+  uint32_t dmarx_calls;      /* delivery calls                               */
+  uint32_t dmarx_ringfull;   /* delivery stopped because the ring was full   */
+  uint32_t dmarx_rxint;      /* deliveries triggered from rxint(enable)      */
 
   /* Interrupt activity and timing (timing only with CONFIG_SF32_UART_TEST) */
 
@@ -124,6 +127,14 @@ extern "C"
  */
 
 void sf32_usart1_stats(FAR struct sf32_usart_stats_s *out);
+
+#ifdef CONFIG_SF32_UART_DMARX
+/* Called from the DMA interrupt: a half/full event means new bytes
+ * are waiting in the circular buffer.
+ */
+
+void sf32_usart1_dma_event(void);
+#endif
 
 /* Clear the counters and the timing baselines (start of a measurement). */
 

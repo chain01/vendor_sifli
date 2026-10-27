@@ -108,3 +108,8 @@ CONFIG_DEBUG_FULLOPT=y
 # byte times at 1 Mbaud, and every burst lost its tail to ORE.  With it on the
 # same handler measured ~36 us, which is still longer than the 10 us byte time
 # at 1 Mbaud and is why this image pair exists.
+
+# Receive through DMAC1 channel 7 (2 KiB circular buffer, IDLE for short
+# packets).  See chips/sf32/sf32_dmarx.c for the register facts.
+CONFIG_SF32_UART_DMARX=y
+CONFIG_SF32_UART_DMARX_BUFSIZE=2048

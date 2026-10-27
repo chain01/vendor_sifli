@@ -167,7 +167,7 @@ static bool sf32_txempty(struct uart_dev_s *dev);
 static int  sf32_interrupt(int irq, void *context, void *arg);
 
 #ifdef CONFIG_SF32_UART_DMARX
-static void sf32_dmarx_deliver(struct uart_dev_s *dev);
+static void sf32_dmarx_deliver(struct uart_dev_s *dev, bool from_rxint);
 #endif
 
 /****************************************************************************
@@ -347,7 +347,17 @@ static int sf32_setup(struct uart_dev_s *dev)
   cr2 &= ~SF32LB57_USART_CR2_STOP;
 
   sf32_putreg(priv, SF32LB57_USART_CR2_OFFSET, cr2);
+#ifdef CONFIG_SF32_UART_DMARX
+  /* setup() runs again when the tty layer opens the device.  Writing CR3 = 0
+   * here cleared DMAR and silently stopped the receive DMA mid-run (the
+   * symptom was a delivery call count of zero while the application still saw
+   * the bytes that had already been buffered).
+   */
+
+  sf32_putreg(priv, SF32LB57_USART_CR3_OFFSET, SF32_UART_CR3_DMAR);
+#else
   sf32_putreg(priv, SF32LB57_USART_CR3_OFFSET, 0);
+#endif
   sf32_putreg(priv, SF32LB57_USART_BRR_OFFSET, brr);
 
   /* Enable transmitter, receiver and the peripheral. */
@@ -516,7 +526,7 @@ static void sf32_rxint(struct uart_dev_s *dev, bool enable)
        * work that would otherwise lengthen the interrupt.
        */
 
-      sf32_dmarx_deliver(dev);
+      sf32_dmarx_deliver(dev, true);
 #endif
 #ifdef CONFIG_SF32_UART_TEST
       if (g_usart1_rxoffstart != 0)
@@ -638,8 +648,11 @@ static bool sf32_txempty(struct uart_dev_s *dev)
 static volatile uint32_t g_dmarx_delivered; /* bytes moved into the ring     */
 static volatile uint32_t g_dmarx_dropped;   /* bytes lost to ring overflow   */
 static volatile uint32_t g_dmarx_overwrite; /* times the producer lapped us  */
+static volatile uint32_t g_dmarx_calls;     /* delivery calls                */
+static volatile uint32_t g_dmarx_ringfull;  /* delivery stopped: ring full   */
+static volatile uint32_t g_dmarx_rxint;     /* deliveries from rxint(enable) */
 
-static void sf32_dmarx_deliver(struct uart_dev_s *dev)
+static void sf32_dmarx_deliver(struct uart_dev_s *dev, bool from_rxint)
 {
   struct uart_buffer_s *rxbuf = &dev->recv;
   uint32_t wraps;
@@ -650,6 +663,12 @@ static void sf32_dmarx_deliver(struct uart_dev_s *dev)
   uint32_t available;
   uint32_t copied = 0;
   irqstate_t flags;
+
+  g_dmarx_calls++;
+  if (from_rxint)
+    {
+      g_dmarx_rxint++;
+    }
 
   if (dma_size == 0)
     {
@@ -694,6 +713,7 @@ static void sf32_dmarx_deliver(struct uart_dev_s *dev)
                             : (tail - head - 1);
       if (free == 0)
         {
+          g_dmarx_ringfull++;
           break;
         }
 
@@ -848,7 +868,7 @@ static int sf32_interrupt(int irq, void *context, void *arg)
 
           sf32_putreg(priv, SF32LB57_USART_ICR_OFFSET,
                       SF32LB57_USART_ICR_IDLECF);
-          sf32_dmarx_deliver(dev);
+          sf32_dmarx_deliver(dev, false);
           progress = true;
         }
 #endif
@@ -1118,11 +1138,17 @@ void sf32_usart1_stats(FAR struct sf32_usart_stats_s *out)
   out->dmarx_bytes = g_dmarx_delivered;
   out->dmarx_dropped = g_dmarx_dropped;
   out->dmarx_overwrite = g_dmarx_overwrite;
+  out->dmarx_calls     = g_dmarx_calls;
+  out->dmarx_ringfull  = g_dmarx_ringfull;
+  out->dmarx_rxint     = g_dmarx_rxint;
 #else
   out->rdr_reads   = g_sf32_usart1_rxbytes;
   out->dmarx_bytes = 0;
   out->dmarx_dropped = 0;
   out->dmarx_overwrite = 0;
+  out->dmarx_calls = 0;
+  out->dmarx_ringfull = 0;
+  out->dmarx_rxint = 0;
 #endif
   out->rxint_off   = g_sf32_usart1_rxoff;
   out->rxint_on    = g_sf32_usart1_rxon;
@@ -1151,6 +1177,23 @@ void sf32_usart1_stats(FAR struct sf32_usart_stats_s *out)
 
   leave_critical_section(flags);
 }
+
+#ifdef CONFIG_SF32_UART_DMARX
+/****************************************************************************
+ * Name: sf32_usart1_dma_event
+ *
+ * Description:
+ *   Called from the DMA interrupt when a half-transfer or transfer-complete
+ *   event happened.  Without this the ring was only fed on idle-line
+ *   interrupts, i.e. once per packet instead of every half buffer.
+ *
+ ****************************************************************************/
+
+void sf32_usart1_dma_event(void)
+{
+  sf32_dmarx_deliver(&CONSOLE_DEV, false);
+}
+#endif
 
 void sf32_usart1_stats_reset(void)
 {
