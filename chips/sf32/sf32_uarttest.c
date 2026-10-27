@@ -384,14 +384,18 @@ static void ut_report(const char *tag)
            g_run.reason ? g_run.reason : "unknown");
 
   ut_reply("UT DRV rdr=%lu app=%lu swdrop=%lu tx=%lu txw=%lu txlost=%lu "
-           "txfail=%lu ore=%lu fe=%lu ne=%lu pe=%lu firsterr=0x%08lx "
+           "txfail=%lu ore=%lu fe=%lu ne=%lu pe=%lu dma=%lu dmadrop=%lu "
+           "dmaovr=%lu firsterr=0x%08lx "
            "rxoff=%lu rxon=%lu isr=%lu",
            (unsigned long)st.rdr_reads, (unsigned long)app,
            (unsigned long)swdrop, (unsigned long)st.tdr_writes,
            (unsigned long)g_run.tx_written, (unsigned long)g_run.tx_lost,
            (unsigned long)g_run.tx_failures, (unsigned long)st.ore,
            (unsigned long)st.fe, (unsigned long)st.ne,
-           (unsigned long)st.pe, (unsigned long)st.first_error,
+           (unsigned long)st.pe, (unsigned long)st.dmarx_bytes,
+           (unsigned long)st.dmarx_dropped,
+           (unsigned long)st.dmarx_overwrite,
+           (unsigned long)st.first_error,
            (unsigned long)st.rxint_off, (unsigned long)st.rxint_on,
            (unsigned long)st.isr_count);
 

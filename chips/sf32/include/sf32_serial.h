@@ -86,6 +86,15 @@ struct sf32_usart_stats_s
 
   uint32_t tdr_writes;       /* Characters handed to TDR                     */
 
+  /* Receive-DMA path (CONFIG_SF32_UART_DMARX).  rdr_reads above stays the
+   * total pulled out of the hardware: with DMA it counts what the DMA
+   * delivered, not what the ISR read from RDR.
+   */
+
+  uint32_t dmarx_bytes;      /* bytes moved from the DMA buffer to the ring  */
+  uint32_t dmarx_dropped;    /* bytes the ring could not take                */
+  uint32_t dmarx_overwrite;  /* times the producer lapped the consumer       */
+
   /* Interrupt activity and timing (timing only with CONFIG_SF32_UART_TEST) */
 
   uint32_t isr_count;        /* USART interrupts serviced                    */

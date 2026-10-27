@@ -73,6 +73,17 @@ config SF32_EARLY_DEBUG
 		real setup runs in arm_earlyserialinit() after .data/.bss are valid.
 		Leave it off for anything that is not a bring-up build.
 
+config SF32_USART1_RXBUFSIZE
+	int "USART1 receive ring size"
+	default 256
+	range 64 8192
+	depends on ARCH_CHIP_SF32LB57
+	---help---
+		Size of the NuttX receive ring for USART1.  The default is derived
+		from the receive path: 256 bytes for the one-interrupt-per-byte
+		path, and the DMA buffer size when CONFIG_SF32_UART_DMARX is on,
+		because the DMA delivers a half buffer per event.
+
 config SF32_USART1_BAUD
 	int "USART1 console baud rate"
 	default 1000000

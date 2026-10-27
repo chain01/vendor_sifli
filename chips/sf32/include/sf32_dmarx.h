@@ -43,6 +43,14 @@ void sf32_dmarx_stats(struct sf32_dmarx_stats_s *out);
 
 uint8_t sf32_dmarx_peek(uint32_t index);
 
+/* Base of the circular buffer, for bulk copies in interrupt context.
+ * The delivery path uses memcpy instead of per-byte peeks: 1 KiB of
+ * peeks cost ~2.6 ms in the ISR, which is longer than the buffer
+ * being refilled.
+ */
+
+const uint8_t *sf32_dmarx_buffer(uint32_t *size);
+
 #endif /* CONFIG_SF32_UART_DMARX */
 
 #endif /* __VENDOR_SIFLI_CHIPS_SF32_INCLUDE_SF32_DMARX_H */

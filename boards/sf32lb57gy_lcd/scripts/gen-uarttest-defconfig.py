@@ -43,6 +43,14 @@ variants = {
                     "H-06 control: 115200, where the byte time (87 us) is\n"
                     "# longer than the measured interrupt handler, so the same\n"
                     "# payload can be used to compare the two rates."),
+    # Same harness, but /dev/console receives through DMAC1 channel 7 instead
+    # of one interrupt per byte.  Comparing uarttest and uarttest-dma on the
+    # same payload is what the DMA work has to be judged by.
+    "uarttest-dma": (1000000,
+                     "H-06 with RX DMA: same 1 Mbaud line, receive path handed\n"
+                     "# to the circular DMA with IDLE short-packet delivery."),
+    "uarttest-dma115": (115200,
+                        "H-06 with RX DMA at the control rate."),
 }
 
 for name, (baud, note) in variants.items():
@@ -77,6 +85,14 @@ for name, (baud, note) in variants.items():
 
     out.write("\nCONFIG_SF32_USART1_BAUD=%d\n" % baud)
     out.write(tail_common)
+
+    if name.endswith("-dma"):
+        out.write("""
+# Receive through DMAC1 channel 7 (2 KiB circular buffer, IDLE for short
+# packets).  See chips/sf32/sf32_dmarx.c for the register facts.
+CONFIG_SF32_UART_DMARX=y
+CONFIG_SF32_UART_DMARX_BUFSIZE=2048
+""")
 
     path = os.path.join(base, name, "defconfig")
     os.makedirs(os.path.dirname(path), exist_ok=True)

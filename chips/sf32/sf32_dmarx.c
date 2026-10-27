@@ -300,6 +300,16 @@ void sf32_dmarx_stats(struct sf32_dmarx_stats_s *out)
   out->size   = g_dmarx_size;
 }
 
+const uint8_t *sf32_dmarx_buffer(uint32_t *size)
+{
+  if (size != NULL)
+    {
+      *size = g_dmarx_size;
+    }
+
+  return g_dmarx_buffer;
+}
+
 uint8_t sf32_dmarx_peek(uint32_t index)
 {
   if (index >= g_dmarx_size)

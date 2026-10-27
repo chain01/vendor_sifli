@@ -50,6 +50,7 @@
 #include <nuttx/config.h>
 
 #include <stdint.h>
+#include <string.h>
 #include <stdbool.h>
 #include <errno.h>
 #include <syslog.h>
@@ -78,10 +79,18 @@
 #  define HAVE_SERIAL_CONSOLE 1
 #endif
 
-#ifndef CONFIG_SF32_USART1_RXBUFSIZE
-#  define SF32_USART1_RXBUFSIZE 256
-#else
+#ifdef CONFIG_SF32_USART1_RXBUFSIZE
 #  define SF32_USART1_RXBUFSIZE CONFIG_SF32_USART1_RXBUFSIZE
+#elif defined(CONFIG_SF32_UART_DMARX)
+/* With the DMA receive path the ring is filled in batches: the DMA announces
+ * a half buffer (half of CONFIG_SF32_UART_DMARX_BUFSIZE) at a time, so the
+ * NuttX ring has to be able to take a whole batch or every announcement loses
+ * the overflow.  A 2 KiB DMA buffer therefore pairs with a 2 KiB ring.
+ */
+
+#  define SF32_USART1_RXBUFSIZE (CONFIG_SF32_UART_DMARX_BUFSIZE)
+#else
+#  define SF32_USART1_RXBUFSIZE 256
 #endif
 
 #ifndef CONFIG_SF32_USART1_TXBUFSIZE
@@ -89,6 +98,9 @@
 #else
 #  define SF32_USART1_TXBUFSIZE CONFIG_SF32_USART1_TXBUFSIZE
 #endif
+
+/* USART CR3.DMAR: bit 6 (SDK drivers/cmsis/Include/usart.h). */
+#define SF32_UART_CR3_DMAR    (1u << 6)
 
 #define SF32_USART1          (&g_usart1_priv)
 
@@ -610,7 +622,7 @@ static bool sf32_txempty(struct uart_dev_s *dev)
  ****************************************************************************/
 
 #ifdef CONFIG_SF32_UART_DMARX
-static volatile uint32_t g_dmarx_consumed;  /* bytes taken out of the buffer */
+static volatile uint32_t g_dmarx_delivered; /* bytes moved into the ring     */
 static volatile uint32_t g_dmarx_dropped;   /* bytes lost to ring overflow   */
 static volatile uint32_t g_dmarx_overwrite; /* times the producer lapped us  */
 
@@ -622,9 +634,11 @@ static void sf32_dmarx_deliver(struct uart_dev_s *dev)
   uint32_t produced = wraps * CONFIG_SF32_UART_DMARX_BUFSIZE + pos;
   uint32_t available;
   uint32_t delivered = 0;
+  uint32_t dma_size = 0;
+  const uint8_t *dma_base = sf32_dmarx_buffer(&dma_size);
   irqstate_t flags;
 
-  available = produced - g_dmarx_consumed;
+  available = produced - g_dmarx_delivered;
 
   if (available > CONFIG_SF32_UART_DMARX_BUFSIZE)
     {
@@ -633,7 +647,7 @@ static void sf32_dmarx_deliver(struct uart_dev_s *dev)
        */
 
       g_dmarx_overwrite++;
-      g_dmarx_consumed = produced - CONFIG_SF32_UART_DMARX_BUFSIZE;
+      g_dmarx_delivered = produced - CONFIG_SF32_UART_DMARX_BUFSIZE;
       available = CONFIG_SF32_UART_DMARX_BUFSIZE;
     }
 
@@ -646,34 +660,55 @@ static void sf32_dmarx_deliver(struct uart_dev_s *dev)
       uint32_t free;
       uint32_t chunk;
       uint32_t offset;
-      uint32_t i;
 
       free = (head >= tail) ? (rxbuf->size - 1 - (head - tail))
                             : (tail - head - 1);
       if (free == 0)
         {
           g_dmarx_dropped += available;
-          g_dmarx_consumed += available;
+          g_dmarx_delivered += available;
           break;
         }
 
       chunk = available < free ? available : free;
 
       /* Wrap the copy at the DMA buffer end as well as at the ring end. */
-      offset = g_dmarx_consumed % CONFIG_SF32_UART_DMARX_BUFSIZE;
+      offset = g_dmarx_delivered % CONFIG_SF32_UART_DMARX_BUFSIZE;
       if (offset + chunk > CONFIG_SF32_UART_DMARX_BUFSIZE)
         {
           chunk = CONFIG_SF32_UART_DMARX_BUFSIZE - offset;
         }
 
-      for (i = 0; i < chunk; i++)
-        {
-          rxbuf->buffer[head] = sf32_dmarx_peek(offset + i);
-          head = (head + 1 < rxbuf->size) ? head + 1 : 0;
-        }
+      /* Bulk copy: the source wraps at the DMA buffer end and the destination
+       * at the ring end, so split at both boundaries.
+       */
+
+      {
+        uint32_t ring_left = rxbuf->size - head;
+        uint32_t src_left = dma_size - offset;
+        uint32_t n = chunk;
+
+        if (n > ring_left)
+          {
+            n = ring_left;
+          }
+
+        if (n > src_left)
+          {
+            n = src_left;
+          }
+
+        memcpy(&rxbuf->buffer[head], &dma_base[offset], n);
+        chunk = n;
+        head += n;
+        if (head >= rxbuf->size)
+          {
+            head = 0;
+          }
+      }
 
       rxbuf->head = head;
-      g_dmarx_consumed += chunk;
+      g_dmarx_delivered += chunk;
       available -= chunk;
       delivered += chunk;
     }
@@ -797,33 +832,40 @@ static int sf32_interrupt(int irq, void *context, void *arg)
 
       if ((isr & SF32LB57_USART_ISR_RXNE) != 0)
         {
+          bool read_rdr = true;
+
 #ifdef CONFIG_SF32_UART_DMARX
           /* The DMA owns RDR once DMAR is set; reading it here would steal
            * bytes from the DMA stream.
            */
 
           if ((sf32_getreg(priv, SF32LB57_USART_CR3_OFFSET) &
-               (1u << 6)) == 0)
-#endif
+               SF32_UART_CR3_DMAR) != 0)
             {
-#ifdef CONFIG_SF32_UART_TEST
-          {
-            uint32_t t0 = up_perf_gettime();
-
-            uart_recvchars(dev);
-
-            /* Split the handler cost: how much is the generic upper half
-             * (ring insert, poll notify, semaphore post) versus our own
-             * register work.  Without this split "the ISR is slow" is not
-             * actionable.
-             */
-
-            g_sf32_usart1_recvsum += up_perf_gettime() - t0;
-          }
-#else
-              uart_recvchars(dev);
+              read_rdr = false;
             }
 #endif
+
+          if (read_rdr)
+            {
+#ifdef CONFIG_SF32_UART_TEST
+              {
+                uint32_t t0 = up_perf_gettime();
+
+                uart_recvchars(dev);
+
+                /* Split the handler cost: how much is the generic upper half
+                 * (ring insert, poll notify, semaphore post) versus our own
+                 * register work.
+                 */
+
+                g_sf32_usart1_recvsum += up_perf_gettime() - t0;
+              }
+#else
+              uart_recvchars(dev);
+#endif
+            }
+
           progress = true;
         }
 
@@ -1045,7 +1087,20 @@ void sf32_usart1_stats(FAR struct sf32_usart_stats_s *out)
   out->pe          = g_sf32_usart1_pe;
   out->first_error = g_sf32_usart1_firsterr;
 
+#ifdef CONFIG_SF32_UART_DMARX
+  /* With DMA the ISR path no longer reads RDR, so "pulled out of the
+   * hardware" is what the DMA delivered into the ring.
+   */
+  out->rdr_reads = g_dmarx_delivered;
+  out->dmarx_bytes = g_dmarx_delivered;
+  out->dmarx_dropped = g_dmarx_dropped;
+  out->dmarx_overwrite = g_dmarx_overwrite;
+#else
   out->rdr_reads   = g_sf32_usart1_rxbytes;
+  out->dmarx_bytes = 0;
+  out->dmarx_dropped = 0;
+  out->dmarx_overwrite = 0;
+#endif
   out->rxint_off   = g_sf32_usart1_rxoff;
   out->rxint_on    = g_sf32_usart1_rxon;
 
