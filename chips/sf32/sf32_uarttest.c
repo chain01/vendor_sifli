@@ -476,7 +476,19 @@ static void ut_do_tx(uint32_t frames, uint32_t len)
       return;
     }
 
+  /* A TX run needs its own state, not whatever the previous run left behind
+   * (review C2): mode, expected, counters and the write accounting are all
+   * reset here, exactly like ut_run_start() does for the receive modes.
+   */
+
+  memset(&g_run, 0, sizeof(g_run));
+  strncpy(g_run.mode, "tx", sizeof(g_run.mode) - 1);
+  g_run.expected = frames * len;
+  g_run.frames   = frames;
   g_run.start_ms = ut_now_ms();
+  g_run.last_ms  = g_run.start_ms;
+  g_run.running  = false;
+
   sf32_usart1_stats_reset();
 
   for (i = 0; i < frames; i++)

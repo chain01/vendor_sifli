@@ -98,6 +98,11 @@ int sf32_gpio_output(unsigned int pin, bool level)
   return OK;
 }
 
+uint32_t sf32_gpio_output_mask(void)
+{
+  return getreg32(SF32_GPIO_REG(0, SF32_GPIO_DOER));
+}
+
 int sf32_gpio_input(unsigned int pin)
 {
   if (!sf32_gpio_pin_valid(pin))

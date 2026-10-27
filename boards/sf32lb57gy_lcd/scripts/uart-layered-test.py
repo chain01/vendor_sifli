@@ -261,9 +261,9 @@ def run_mode(h, mode, nbytes, frame_len, stall_ms, timeout):
 def verify_tx_stream(body, frames, frame_len):
     """Strict verification of a target-generated stream (pure function).
 
-    Review B4: deriving the expected payload from what arrived let empty
-    frames and duplicated sequence numbers pass.  Length, sequence
-    completeness/uniqueness and total payload are all required now.
+    Review C3: the sequence must arrive *in order*, the binary part must be
+    consumed exactly (no trailing bytes, no half frame) and only DATA frames
+    are accepted.  Length, duplicate, CRC and total payload checks are kept.
     """
 
     seqs = []
@@ -271,6 +271,7 @@ def verify_tx_stream(body, frames, frame_len):
     crc_bad = 0
     bad_payload = 0
     bad_len = 0
+    bad_type = 0
     off = 0
 
     while off + 9 <= len(body):
@@ -283,6 +284,7 @@ def verify_tx_stream(body, frames, frame_len):
             break
         ftype, seq, payload, off = parsed
         if ftype != TYPE_DATA:
+            bad_type += 1
             continue
         if len(payload) != frame_len:
             bad_len += 1
@@ -292,25 +294,42 @@ def verify_tx_stream(body, frames, frame_len):
         payload_bytes += len(payload)
         seqs.append(seq)
 
+    # Anything left over is a truncated frame or noise (C3).
+    trailing = len(body) - off
+
+    in_order = seqs == list(range(frames))
     duplicate = len(seqs) != len(set(seqs))
-    gaps = sorted(set(seqs)) != list(range(frames))
 
     return {
         "mode": "tx",
         "sent_frames": frames,
         "frame_len": frame_len,
         "verified_frames": len(seqs),
-        "sequence_gaps": 1 if gaps else 0,
+        "sequence_gaps": 0 if in_order else 1,
         "duplicate_frames": duplicate,
         "short_frames": bad_len,
         "bad_payload": bad_payload,
+        "bad_type": bad_type,
+        "trailing_bytes": trailing,
         "crc_errors": crc_bad,
         "bytes_received": payload_bytes,
     }
 
 
 def run_tx(h, frames, frame_len, timeout):
-    h.send_ctrl_ok("tx %d %d" % (frames, frame_len))
+    """Request a TX run and capture the stream *and* its closing report.
+
+    Review C1: the old code sent the control frame through the text-handshake
+    helper, which waited for "UT OK"/"UT FAIL" and read for up to 4.5 s.  The
+    target emits frames immediately and has no ACK, so that helper ate the
+    whole stream.  Here the control frame is written and nothing is read until
+    the stream arrives; the trailing report is parsed out of the same buffer.
+
+    Review C2: a TX run without its complete report is an instrument failure,
+    not a pass.
+    """
+
+    h.send_ctrl("tx %d %d" % (frames, frame_len))
 
     buf = bytearray()
     deadline = time.time() + timeout
@@ -321,9 +340,20 @@ def run_tx(h, frames, frame_len, timeout):
             if b"UT END" in buf:
                 break
 
-    end = buf.rfind(b"UT RESULT ")
-    body = bytes(buf[:end]) if end >= 0 else bytes(buf)
-    return verify_tx_stream(body, frames, frame_len)
+    # The report starts at the first "UT RESULT " that follows the binary
+    # stream; everything before it must be frames (verified strictly).
+    mark = buf.rfind(b"UT RESULT ")
+    body = bytes(buf[:mark]) if mark > 0 else bytes(buf)
+    tail = bytes(buf[mark:]) if mark > 0 else b""
+
+    lines = [line for line in tail.decode("latin-1").replace("\r", "").split("\n")
+             if line.startswith("UT ")]
+    fields, missing = parse_report(lines)
+
+    result = verify_tx_stream(body, frames, frame_len)
+    result["report"] = fields
+    result["missing"] = missing
+    return result
 
 
 # ---------------------------------------------------------------------------
@@ -339,7 +369,7 @@ def judge(record):
             reasons.append("verified %d/%d frames"
                            % (record["verified_frames"], record["sent_frames"]))
         if record["sequence_gaps"]:
-            reasons.append("sequence gap or missing index")
+            reasons.append("sequence out of order or incomplete")
         if record["duplicate_frames"]:
             reasons.append("duplicate sequence numbers")
         if record["short_frames"]:
@@ -348,12 +378,37 @@ def judge(record):
         if record["bad_payload"]:
             reasons.append("%d frames with the wrong payload"
                            % record["bad_payload"])
+        if record.get("bad_type"):
+            reasons.append("%d unexpected frame types" % record["bad_type"])
+        if record.get("trailing_bytes"):
+            reasons.append("%d trailing bytes after the last frame"
+                           % record["trailing_bytes"])
         if record["crc_errors"]:
             reasons.append("%d crc errors" % record["crc_errors"])
         want = record["sent_frames"] * record["frame_len"]
         if record["bytes_received"] != want:
             reasons.append("payload %d != requested %d"
                            % (record["bytes_received"], want))
+
+        # C2: the closing report is part of the result.
+        missing = record.get("missing") or []
+        if missing:
+            return "INSTRUMENT-FAIL", ["incomplete report: %s"
+                                       % ", ".join(sorted(set(missing)))]
+
+        report = record.get("report") or {}
+        if report.get("mode") != "tx":
+            reasons.append("report mode %r != tx" % report.get("mode"))
+        if int(report.get("expected", -1)) != want:
+            reasons.append("report expected %s != %d"
+                           % (report.get("expected"), want))
+        if report.get("reason") != "complete":
+            reasons.append("target ended TX early: %s"
+                           % (report.get("reason") or "no reason given"))
+        if int(report.get("txlost", 0)):
+            reasons.append("%d bytes the port refused to send"
+                           % int(report.get("txlost", 0)))
+
         return ("PASS" if not reasons else "FAIL"), reasons
 
     missing = record.get("missing") or []

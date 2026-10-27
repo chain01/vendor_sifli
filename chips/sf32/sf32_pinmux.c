@@ -43,6 +43,7 @@
 
 #include "arm_internal.h"
 #include "sf32_pinmux.h"
+#include "include/sf32_gpio.h"
 
 /****************************************************************************
  * Pre-processor Definitions
@@ -177,6 +178,28 @@ int sf32_pinmux_board_init(void)
     {
       uint32_t expect = SF32_BOARD_INPUT_PAD_VALUE(pads[i].func);
       uint32_t got;
+      uint32_t doer;
+
+      /* Input enable in the pad (IE) does not revoke the GPIO block's output
+       * enable.  If the previous stage drove these pins, switching the pad to
+       * GPIO would leave it driving the AW9523 INTN / I2C lines while this
+       * function claimed success (review C4).  Clear the direction bit first,
+       * then configure the pad.
+       */
+
+      putreg32(1u << pads[i].pad,
+               SF32_GPIO1_BASE + SF32_GPIO_PA_BANK * SF32_GPIO_BANK_STRIDE +
+               SF32_GPIO_DOECR);
+
+      doer = getreg32(SF32_GPIO1_BASE +
+                      SF32_GPIO_PA_BANK * SF32_GPIO_BANK_STRIDE +
+                      SF32_GPIO_DOER);
+      if ((doer & (1u << pads[i].pad)) != 0)
+        {
+          _err("ERROR: %s output enable did not clear (DOER=0x%08lx)\n",
+               pads[i].name, (unsigned long)doer);
+          return -EIO;
+        }
 
       got = sf32_pinmux_pad_config(pads[i].pad, expect,
                                    SF32_PINMUX_FIELD_MASK);

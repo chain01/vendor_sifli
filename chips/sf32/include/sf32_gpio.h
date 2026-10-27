@@ -103,6 +103,12 @@ int sf32_gpio_output(unsigned int pin, bool level);
 
 int sf32_gpio_input(unsigned int pin);
 
+/* Read the PA-bank output-enable register (DOER).  Used by the board's pad
+ * ownership check so board code does not need kernel register helpers.
+ */
+
+uint32_t sf32_gpio_output_mask(void);
+
 #ifdef __cplusplus
 }
 #endif

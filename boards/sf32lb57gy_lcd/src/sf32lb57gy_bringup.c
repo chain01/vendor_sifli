@@ -123,10 +123,12 @@ int board_app_initialize(uintptr_t arg)
     int intn = sf32_gpio_read(21);
 
     syslog(LOG_INFO,
-           "SF32:M2A pads PA21=0x%08lx PA22=0x%08lx PA23=0x%08lx intn=%d\n",
+           "SF32:M2A pads PA21=0x%08lx PA22=0x%08lx PA23=0x%08lx intn=%d "
+           "doer=0x%08lx\n",
            (unsigned long)sf32_pinmux_pad_read(21),
            (unsigned long)sf32_pinmux_pad_read(22),
-           (unsigned long)sf32_pinmux_pad_read(23), intn);
+           (unsigned long)sf32_pinmux_pad_read(23), intn,
+           (unsigned long)sf32_gpio_output_mask());
 
     if (intn < 0)
       {
@@ -148,18 +150,22 @@ int board_app_initialize(uintptr_t arg)
     ret = sf32_i2c1_init(100000, &i2c);
     if (ret < 0)
       {
+        /* Propagate instead of logging and continuing (review C5): the rest
+         * of this function promises "mandatory init failure returns a
+         * negative errno", and the GPIO branch above already does.
+         */
+
         syslog(LOG_ERR, "SF32: I2C1 init failed: %d\n", -ret);
+        return ret;
       }
-    else
-      {
-        syslog(LOG_INFO,
-               "SF32:M2A i2c1 cr=0x%08lx lcr=0x%08lx flv=%lu sr=0x%08lx "
-               "enr1=0x%08lx pa22=0x%08lx pa23=0x%08lx\n",
-               (unsigned long)i2c.cr, (unsigned long)i2c.lcr,
-               (unsigned long)i2c.flv, (unsigned long)i2c.sr,
-               (unsigned long)i2c.enr1, (unsigned long)i2c.pad22,
-               (unsigned long)i2c.pad23);
-      }
+
+    syslog(LOG_INFO,
+           "SF32:M2A i2c1 cr=0x%08lx lcr=0x%08lx flv=%lu sr=0x%08lx "
+           "enr1=0x%08lx pa22=0x%08lx pa23=0x%08lx\n",
+           (unsigned long)i2c.cr, (unsigned long)i2c.lcr,
+           (unsigned long)i2c.flv, (unsigned long)i2c.sr,
+           (unsigned long)i2c.enr1, (unsigned long)i2c.pad22,
+           (unsigned long)i2c.pad23);
   }
 #endif
 

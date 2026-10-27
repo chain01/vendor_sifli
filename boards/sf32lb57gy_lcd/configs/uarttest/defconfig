@@ -102,9 +102,9 @@ CONFIG_SERIAL_TERMIOS=y
 # CONFIG_DEBUG_NOOPT is not set
 CONFIG_DEBUG_FULLOPT=y
 
-# Execute the XIP image through the I-cache.  Measured with it off: the USART
+# The XIP image runs through the I-cache: configs/nsh enables
+# CONFIG_SF32_ICACHE and these configs inherit it.  Measured with it off: the USART
 # interrupt handler took ~340 us (docs/validation/M1D.md, batch B), i.e. 34
 # byte times at 1 Mbaud, and every burst lost its tail to ORE.  With it on the
 # same handler measured ~36 us, which is still longer than the 10 us byte time
 # at 1 Mbaud and is why this image pair exists.
-CONFIG_SF32_ICACHE=y
