@@ -97,6 +97,24 @@
 #define UT_POLL_MS      1
 #define UT_STALL_EVERY  32
 
+/* A run must end even when nothing usable arrives (review B1): the byte cap
+ * only covered "lots of damaged data", not "no valid frame at all".  The
+ * deadline is absolute from the moment the run is accepted.
+ */
+
+#define UT_RUN_MAX_MS   120000
+
+/* Writes go to a non-blocking console: short writes and EAGAIN are normal and
+ * must not silently truncate a report (review B2).  Retry within this budget,
+ * and account for anything that never went out.
+ */
+
+#define UT_WRITE_TIMEOUT_MS 2000
+
+/* Bound for the drain phase, so a stuck line cannot hold the report forever. */
+
+#define UT_DRAIN_MAX_MS 500
+
 /****************************************************************************
  * Private Types
  ****************************************************************************/
@@ -141,6 +159,10 @@ struct ut_run_s
   bool     active;
   bool     running;
   uint32_t paynow;              /* payload bytes seen in this run so far */
+  uint32_t tx_written;          /* bytes accepted by write() this run      */
+  uint32_t tx_lost;             /* bytes the port never took (B2)          */
+  uint32_t tx_failures;         /* write attempts that gave up             */
+  const char *reason;           /* why the run ended                       */
   int64_t  start_ms;
   int64_t  last_ms;
 };
@@ -211,22 +233,46 @@ static void ut_write_all(const void *data, size_t len)
 {
   const uint8_t *p = (const uint8_t *)data;
   ssize_t n;
+  int64_t deadline = ut_now_ms() + UT_WRITE_TIMEOUT_MS;
 
   while (len > 0)
     {
       n = write(g_fd, p, len);
-      if (n <= 0)
+      if (n > 0)
         {
-          if (n < 0 && errno == EINTR)
-            {
-              continue;
-            }
-
-          return;
+          p   += n;
+          len -= (size_t)n;
+          g_run.tx_written += (uint32_t)n;
+          continue;
         }
 
-      p   += n;
-      len -= (size_t)n;
+      if (n < 0 && errno == EINTR)
+        {
+          continue;
+        }
+
+      if (n < 0 && errno != EAGAIN)
+        {
+          break;
+        }
+
+      /* EAGAIN or a short write: the transmitter buffer is full.  Retry, but
+       * only until the deadline - a permanently stuck port must end as a
+       * failure instead of hanging or silently dropping the tail (B2).
+       */
+
+      if (ut_now_ms() > deadline)
+        {
+          break;
+        }
+
+      usleep(500);
+    }
+
+  if (len > 0)
+    {
+      g_run.tx_lost += (uint32_t)len;
+      g_run.tx_failures++;
     }
 }
 
@@ -330,17 +376,21 @@ static void ut_report(const char *tag)
   swdrop = (st.rdr_reads > app) ? (st.rdr_reads - app) : 0;
 
   ut_reply("UT RESULT %s mode=%s expected=%lu payload=%lu frames=%lu "
-           "lost=%lu dup=%lu crc=%lu resync=%lu",
+           "lost=%lu dup=%lu crc=%lu resync=%lu reason=%s",
            tag, g_run.mode, (unsigned long)g_run.expected,
            (unsigned long)g_run.payload, (unsigned long)g_run.frames,
            (unsigned long)g_run.lost, (unsigned long)g_run.dup,
-           (unsigned long)g_run.crcerr, (unsigned long)g_run.resync);
+           (unsigned long)g_run.crcerr, (unsigned long)g_run.resync,
+           g_run.reason ? g_run.reason : "unknown");
 
-  ut_reply("UT DRV rdr=%lu app=%lu swdrop=%lu tx=%lu ore=%lu fe=%lu ne=%lu "
-           "pe=%lu firsterr=0x%08lx rxoff=%lu rxon=%lu isr=%lu",
+  ut_reply("UT DRV rdr=%lu app=%lu swdrop=%lu tx=%lu txw=%lu txlost=%lu "
+           "txfail=%lu ore=%lu fe=%lu ne=%lu pe=%lu firsterr=0x%08lx "
+           "rxoff=%lu rxon=%lu isr=%lu",
            (unsigned long)st.rdr_reads, (unsigned long)app,
            (unsigned long)swdrop, (unsigned long)st.tdr_writes,
-           (unsigned long)st.ore, (unsigned long)st.fe, (unsigned long)st.ne,
+           (unsigned long)g_run.tx_written, (unsigned long)g_run.tx_lost,
+           (unsigned long)g_run.tx_failures, (unsigned long)st.ore,
+           (unsigned long)st.fe, (unsigned long)st.ne,
            (unsigned long)st.pe, (unsigned long)st.first_error,
            (unsigned long)st.rxint_off, (unsigned long)st.rxint_on,
            (unsigned long)st.isr_count);
@@ -371,6 +421,10 @@ static void ut_run_start(const char *mode, uint32_t expected, int stall_ms)
   g_run.crcerr    = 0;
   g_run.resync    = 0;
   g_run.app_bytes = 0;
+  g_run.tx_written = 0;
+  g_run.tx_lost = 0;
+  g_run.tx_failures = 0;
+  g_run.reason    = NULL;
   g_run.have_seq  = false;
   g_run.next_seq  = 0;
   g_run.active    = false;
@@ -385,6 +439,25 @@ static void ut_run_finish(void)
 {
   g_run.running = false;
   ut_report("RUN");
+}
+
+static int ut_refill(int timeout_ms);
+
+/* Drain what is already in the ring, then report.  Bounded on purpose
+   (review B1): the drain used to end on a single empty read, which either
+   left data in flight or - with a noisy line - could keep the report from
+   ever being produced. */
+
+static void ut_drain_and_finish(const char *reason)
+{
+  int64_t deadline = ut_now_ms() + UT_DRAIN_MAX_MS;
+
+  while (ut_now_ms() < deadline && ut_refill(UT_DRAIN_MS) > 0)
+    {
+    }
+
+  g_run.reason = reason;
+  ut_run_finish();
 }
 
 /* ---------------------------------------------------------------------------
@@ -421,6 +494,7 @@ static void ut_do_tx(uint32_t frames, uint32_t len)
     }
 
   g_run.payload = frames * len;
+  g_run.reason  = (g_run.tx_lost == 0) ? "complete" : "tx-incomplete";
   ut_report("TX");
 }
 
@@ -863,15 +937,7 @@ int uarttest_main(int argc, char *argv[])
 
       if (g_run.payload >= g_run.expected && g_run.expected > 0)
         {
-          /* Let the ring settle so "app bytes" and "RDR reads" describe the
-           * same moment before the snapshot is taken.
-           */
-
-          while (ut_refill(UT_DRAIN_MS) > 0)
-            {
-            }
-
-          ut_run_finish();
+          ut_drain_and_finish("complete");
         }
       else if (g_run.payload > 0 && (now - g_run.last_ms) > UT_QUIET_MS)
         {
@@ -879,26 +945,25 @@ int uarttest_main(int argc, char *argv[])
            * rather than hanging forever.
            */
 
-          while (ut_refill(UT_DRAIN_MS) > 0)
-            {
-            }
-
-          ut_run_finish();
+          ut_drain_and_finish("quiet");
         }
       else if (g_run.app_bytes > (g_run.expected + 65536))
         {
           /* Far more bytes arrived than the payload should have needed, yet
            * the intact-payload counter did not reach the target: every frame
-           * is being damaged.  Without this exit the harness would wait
-           * forever for data that will never parse (a run where the receive
-           * path is completely broken must still produce a report).
+           * is being damaged.
            */
 
-          while (ut_refill(UT_DRAIN_MS) > 0)
-            {
-            }
+          ut_drain_and_finish("no-valid-frame");
+        }
+      else if ((now - g_run.start_ms) > UT_RUN_MAX_MS)
+        {
+          /* Absolute deadline, independent of payload growth (review B1).
+           * Without it a run that never completes a single CRC-valid frame
+           * would stay "running" forever and produce no report at all.
+           */
 
-          ut_run_finish();
+          ut_drain_and_finish("deadline");
         }
     }
 
