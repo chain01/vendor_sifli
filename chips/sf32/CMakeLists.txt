@@ -36,6 +36,13 @@ if(CONFIG_DEV_CONSOLE OR CONFIG_STANDARD_SERIAL)
   list(APPEND SRCS sf32_serial.c sf32_pinmux.c)
 endif()
 
+# M2-A1: minimal PA-bank GPIO (input read / output drive) plus the board pad
+# ownership that goes with it.  Not the NuttX GPIO lower half.
+
+if(CONFIG_SF32_GPIO)
+  list(APPEND SRCS sf32_gpio.c)
+endif()
+
 # Raw single-consumer measurement harness for H-06.  Diagnostic image only:
 # it becomes the init task and owns the console by itself (see Kconfig).
 

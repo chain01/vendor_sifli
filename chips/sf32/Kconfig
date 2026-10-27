@@ -104,6 +104,20 @@ config SF32_ICACHE
 		flash, so no maintenance hooks are needed.  The data cache stays
 		off until the DMA/cache work in M3.
 
+config SF32_GPIO
+	bool "SF32 GPIO pad ownership (M2-A1)"
+	default n
+	depends on ARCH_CHIP_SF32LB57
+	---help---
+		Compiles the minimal PA-bank GPIO access (include/sf32_gpio.h) and
+		makes the board take ownership of its M2-A1 pads: PA21 as the
+		AW9523 interrupt input with pull-up, and PA22/PA23 held as GPIO
+		inputs until the I2C1 controller routing is programmed.
+
+		This is not /dev/gpio and not the NuttX GPIO lower half.
+		CONFIG_DEV_GPIO still fails the build on purpose, so a
+		configuration cannot mistake this for finished GPIO support.
+
 config SF32_UART_TEST
 	bool "Raw single-consumer USART measurement harness (H-06)"
 	default n

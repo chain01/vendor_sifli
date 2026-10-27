@@ -84,6 +84,28 @@
 #define SF32_PA19_FUNC_GPIO       0
 #define SF32_PA19_FUNC_USART1_TXD 1
 
+/* M2-A1 pads.  Function 0 is GPIO on every one of them (bf0_pin_const.c
+ * pad_pa21/22/23_fsel_func_tbl).  PA22/PA23 carry I2C1 SCL/SDA in the final
+ * wiring, but that path does not use the pad FSEL at all - it is routed
+ * through HPSYS_CFG.I2C1_PINR (bf0_hal_pinmux.c HAL_PIN_SetI2cFunc) - so the
+ * pads stay GPIO until the I2C batch programs that register.
+ */
+
+#define SF32_PA21_FUNC_GPIO       0
+#define SF32_PA22_FUNC_GPIO       0
+#define SF32_PA23_FUNC_GPIO       0
+
+/* Input with pull-up: enough for the AW9523 INTN line (open drain, board has
+ * no external pull-up on PA21) and for the two I2C pads before they are
+ * routed to the controller.
+ */
+
+#define SF32_BOARD_INPUT_PAD_FLAGS \
+  (SF32_PINMUX_PE | SF32_PINMUX_PS | SF32_PINMUX_IE | SF32_PINMUX_IS)
+
+#define SF32_BOARD_INPUT_PAD_VALUE(func) \
+  ((SF32_PINMUX_FSEL_MASK & (uint32_t)(func)) | SF32_BOARD_INPUT_PAD_FLAGS)
+
 /****************************************************************************
  * Public Function Prototypes
  ****************************************************************************/
@@ -138,6 +160,34 @@ uint32_t sf32_pinmux_pad_config(unsigned int pad, uint32_t set,
  ****************************************************************************/
 
 int sf32_pinmux_console_init(void);
+
+/****************************************************************************
+ * Name: sf32_pinmux_board_init
+ *
+ * Description:
+ *   Take ownership of the M2-A1 pads: PA21 (AW9523 INTN, input with pull-up)
+ *   and PA22/PA23 (the board's I2C1 SCL/SDA pads, held as inputs with pull-up
+ *   until the I2C batch routes them through HPSYS_CFG.I2C1_PINR).
+ *
+ *   Each pad is written and read back; a mismatch is reported and the call
+ *   returns -EIO instead of pretending the pad is configured.
+ *
+ * Returned Value:
+ *   Zero (OK) or -EIO on a readback mismatch.
+ *
+ ****************************************************************************/
+
+int sf32_pinmux_board_init(void);
+
+/****************************************************************************
+ * Name: sf32_pinmux_pad_read
+ *
+ * Description:
+ *   Read a pad register without modifying it (diagnostics / readback).
+ *
+ ****************************************************************************/
+
+uint32_t sf32_pinmux_pad_read(unsigned int pad);
 
 #undef EXTERN
 #if defined(__cplusplus)

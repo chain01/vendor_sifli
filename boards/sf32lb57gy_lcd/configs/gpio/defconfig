@@ -1,0 +1,15 @@
+#
+# M2-A1 configuration for the SF32LB57GY LCD board.
+#
+# Same as configs/nsh, plus the minimal PA-bank GPIO and the board pad
+# ownership it depends on:
+#   PA21  AW9523 INTN   input with pull-up
+#   PA22  I2C1 SCL pad  held as GPIO input until the I2C batch routes it
+#   PA23  I2C1 SDA pad  same
+#
+# This is not /dev/gpio: CONFIG_DEV_GPIO still fails the build on purpose.
+# Use configs/nsh for normal runs.
+#
+#include "../nsh/defconfig"
+
+CONFIG_SF32_GPIO=y

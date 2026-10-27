@@ -134,3 +134,61 @@ int sf32_pinmux_console_init(void)
 
   return ret;
 }
+
+/****************************************************************************
+ * Name: sf32_pinmux_pad_read
+ ****************************************************************************/
+
+uint32_t sf32_pinmux_pad_read(unsigned int pad)
+{
+  return getreg32(SF32_PINMUX1_BASE + SF32_PAD_OFFSET(pad));
+}
+
+/****************************************************************************
+ * Name: sf32_pinmux_board_init
+ *
+ * Description:
+ *   M2-A1 pad ownership: PA21 (AW9523 INTN) and PA22/PA23 (I2C1 SCL/SDA pads,
+ *   held as GPIO inputs until the I2C controller routing is programmed).
+ *
+ *   The three pads are written one at a time and each is read back and
+ *   compared.  A failed pad leaves the previous ones configured and returns
+ *   -EIO: partial progress is visible in the log rather than hidden.
+ *
+ ****************************************************************************/
+
+int sf32_pinmux_board_init(void)
+{
+  static const struct
+  {
+    unsigned int pad;
+    uint32_t     func;
+    const char  *name;
+  } pads[] =
+  {
+    { 21, SF32_PA21_FUNC_GPIO, "PA21 (AW9523 INTN)" },
+    { 22, SF32_PA22_FUNC_GPIO, "PA22 (I2C1 SCL)" },
+    { 23, SF32_PA23_FUNC_GPIO, "PA23 (I2C1 SDA)" },
+  };
+
+  unsigned int i;
+
+  for (i = 0; i < sizeof(pads) / sizeof(pads[0]); i++)
+    {
+      uint32_t expect = SF32_BOARD_INPUT_PAD_VALUE(pads[i].func);
+      uint32_t got;
+
+      got = sf32_pinmux_pad_config(pads[i].pad, expect,
+                                   SF32_PINMUX_FIELD_MASK);
+      if ((got & SF32_PINMUX_FIELD_MASK) !=
+          (expect & SF32_PINMUX_FIELD_MASK))
+        {
+          _err("ERROR: %s pad readback 0x%08lx, expected 0x%08lx\n",
+               pads[i].name, (unsigned long)(got & SF32_PINMUX_FIELD_MASK),
+               (unsigned long)expect);
+          return -EIO;
+        }
+    }
+
+  return OK;
+}

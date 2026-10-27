@@ -49,6 +49,9 @@
 
 #include <nuttx/board.h>
 
+#include "sf32_pinmux.h"
+#include "include/sf32_gpio.h"
+
 /****************************************************************************
  * Public Functions
  ****************************************************************************/
@@ -99,6 +102,36 @@ int board_app_initialize(uintptr_t arg)
 #endif
 #else
   syslog(LOG_INFO, "SF32: board_app_initialize reached (no procfs)\n");
+#endif
+
+#ifdef CONFIG_SF32_GPIO
+  /* M2-A1: take ownership of PA21/PA22/PA23 and prove it by reading back both
+   * the pad registers and the live level of the interrupt line.  A mismatch
+   * is a real configuration failure, so the caller gets -EIO instead of a
+   * console that claims GPIO is up.
+   */
+
+  ret = sf32_pinmux_board_init();
+  if (ret < 0)
+    {
+      syslog(LOG_ERR, "SF32: M2-A1 pad configuration failed: %d\n", -ret);
+      return ret;
+    }
+
+  {
+    int intn = sf32_gpio_read(21);
+
+    syslog(LOG_INFO,
+           "SF32:M2A pads PA21=0x%08lx PA22=0x%08lx PA23=0x%08lx intn=%d\n",
+           (unsigned long)sf32_pinmux_pad_read(21),
+           (unsigned long)sf32_pinmux_pad_read(22),
+           (unsigned long)sf32_pinmux_pad_read(23), intn);
+
+    if (intn < 0)
+      {
+        syslog(LOG_ERR, "SF32: M2-A1 PA21 read failed: %d\n", -intn);
+      }
+  }
 #endif
 
 #ifdef CONFIG_SF32LB57GY_FAULT_TEST
