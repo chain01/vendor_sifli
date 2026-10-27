@@ -89,20 +89,15 @@ config SF32_ICACHE
 	default n
 	depends on ARCH_CHIP_SF32LB57
 	---help---
-		The image executes in place from SPI NOR at 0x12200000.  With the
-		instruction cache off, the measured USART interrupt handler took
-		about 340 us per character on this port - 34 byte times at
-		1 Mbaud - which is why burst input was destroyed by hardware
-		overruns (batch B measurement).
+		Execute the XIP image through the instruction cache.  Measured on
+		this board: the USART interrupt handler fell from ~340 us to ~36 us.
+		Instruction cache only; the data cache waits for M3.
 
-		This option writes the CPU's own CFGCON.IC bit and invalidates the
-		cache first.  It is implemented here rather than through
-		CONFIG_ARMV8M_ICACHE because that symbol is only reachable when the
-		arch advertises the cache; the write itself is the same.
-
-		Instruction cache only: no self-modifying code and no DMA into
-		flash, so no maintenance hooks are needed.  The data cache stays
-		off until the DMA/cache work in M3.
+		This is a chip option, not CONFIG_ARMV8M_ICACHE, because that symbol
+		is not reachable in the custom-chip Kconfig flow: writing it in a
+		defconfig is silently dropped and selecting ARMV8M_HAVE_ICACHE here
+		does not help.  __start() therefore programs CFGCON.IC directly,
+		with the vendor's barrier order and the entry state recorded.
 
 config SF32_GPIO
 	bool "SF32 GPIO pad ownership (M2-A1)"

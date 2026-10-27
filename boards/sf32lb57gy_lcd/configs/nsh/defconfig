@@ -61,6 +61,7 @@ CONFIG_SCHED_HPWORKPRIORITY=192
 # Bring-up build: early USART probe and boot markers are OFF here (default
 # noise-free console).  Use configs/nsh-diag for a build that prints them.
 CONFIG_SF32_EARLY_DEBUG=n
+CONFIG_SF32_ICACHE=y
 CONFIG_SF32_USART1_BAUD=1000000
 CONFIG_STANDARD_SERIAL=y
 CONFIG_START_DAY=26

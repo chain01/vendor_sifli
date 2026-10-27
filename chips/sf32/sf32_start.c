@@ -111,9 +111,29 @@
 
 void sf32_early_console_probe(void);
 
+/* arm_internal.h only declares the .ramfunc linker symbols when
+ * CONFIG_ARCH_RAMFUNCS is set.  This port copies that section whenever it is
+ * non-empty (review B5: a config-gated copy can leave code linked into RAM but
+ * never copied), so the symbols are needed either way.
+ */
+
+#ifndef CONFIG_ARCH_RAMFUNCS
+extern const uint8_t _framfuncs[];
+extern uint8_t _sramfuncs[];
+extern uint8_t _eramfuncs[];
+#endif
+
 /****************************************************************************
  * Public Data
  ****************************************************************************/
+
+/* Cache control words captured at boot.  Recorded instead of assumed: a
+ * bootloader may leave the I-cache enabled, so the config alone never proves
+ * the hardware state.  Filled by the CONFIG_SF32_ICACHE block in __start().
+ */
+
+uint32_t g_sf32_cfgcon_entry;
+uint32_t g_sf32_cfgcon_after;
 
 /* g_idle_topstack: the IDLE thread stack sits directly above .bss and the
  * heap starts above the IDLE stack.  The value must stay inside the linker
@@ -191,15 +211,46 @@ void __start(void)
       *dest++ = *src++;
     }
 
-  /* Copy the RAM-resident functions.  The section exists in the linker
-   * script; it is empty unless CONFIG_ARCH_RAMFUNCS is enabled.
+  /* Copy the RAM-resident functions.
+   *
+   * Unconditional on purpose (review B5): the linker script always collects
+   * .ramfunc, so a config-gated copy could produce "linked into RAM but never
+   * copied", i.e. execution of uninitialised RAM.  Copying an empty section
+   * costs nothing, so there is no configuration in which the two disagree.
    */
 
-#ifdef CONFIG_ARCH_RAMFUNCS
   for (src = (const uint32_t *)_framfuncs, dest = (uint32_t *)_sramfuncs;
        dest < (uint32_t *)_eramfuncs; )
     {
       *dest++ = *src++;
+    }
+
+  /* Prove the copy instead of trusting it: after a RAM-placement change, a
+   * mismatch here is the difference between "the function runs" and "the CPU
+   * jumps into a half-initialised section".
+   */
+
+#ifdef CONFIG_DEBUG_ASSERTIONS
+  for (src = (const uint32_t *)_framfuncs, dest = (uint32_t *)_sramfuncs;
+       dest < (uint32_t *)_eramfuncs; )
+    {
+      if (*dest != *src)
+        {
+          break;
+        }
+
+      dest++;
+      src++;
+    }
+
+  if (dest != (const uint32_t *)_eramfuncs)
+    {
+      /* No console is guaranteed yet; the fault handler at least reports the
+       * PC/LR and stack for whoever reads the log.
+       */
+
+      _err("PANIC!!! .ramfunc copy mismatch at %p\n", dest);
+      PANIC();
     }
 #endif
 
@@ -212,14 +263,29 @@ void __start(void)
    */
 
 #ifdef CONFIG_SF32_ICACHE
-  /* Everything that follows executes in place from SPI NOR.  Invalidate the
-   * cache first so no line inherited from the bootloader survives, then turn
-   * it on.  Instruction cache only - see the Kconfig help.
+  /* Everything that follows executes in place from SPI NOR.
+   *
+   * Order follows the vendor's STAR-MC1 core implementation (SiFli SDK
+   * d0a932f8, core_mstar.h): barrier -> invalidate -> barrier -> enable ->
+   * barrier.  Without the DSB/ISB between ICIALLU and the enable, the cache
+   * control write can be observed before the invalidation completes.
+   *
+   * The entry state is recorded rather than assumed: a bootloader may have
+   * left the I-cache on, and "CONFIG off" alone would never prove the
+   * hardware was off.  The D-cache is not touched here; if a future stage
+   * finds CFGCON.DC set at entry, discarding dirty lines without a rule for
+   * their contents would be wrong, so that stays a contract question.
    */
 
-  putreg32(0, NVIC_ICIALLU);
+  g_sf32_cfgcon_entry = getreg32(NVIC_CFGCON);
+
+  UP_MB();                          /* DSB + ISB */
+  putreg32(0, NVIC_ICIALLU);        /* invalidate the whole I-cache */
+  UP_MB();
   modifyreg32(NVIC_CFGCON, 0, NVIC_CFGCON_IC);
   UP_MB();
+
+  g_sf32_cfgcon_after = getreg32(NVIC_CFGCON);
 #endif
 
 #ifdef USE_EARLYSERIALINIT
@@ -242,6 +308,21 @@ void __start(void)
 #ifdef CONFIG_SF32_EARLY_DEBUG
   sf32_early_console_probe();
   arm_lowputs("\r\nSF32:M1B runtime ready\r\n");
+
+#ifdef CONFIG_SF32_ICACHE
+  /* Cache state as found and as programmed.  Kept in the diagnostic build:
+   * it is the only direct evidence that the bootloader's setting was what we
+   * think it was.
+   */
+
+  {
+    char line[80];
+    snprintf(line, sizeof(line), "SF32:ICACHE cfgcon entry=0x%08lx now=0x%08lx\r\n",
+             (unsigned long)g_sf32_cfgcon_entry,
+             (unsigned long)g_sf32_cfgcon_after);
+    arm_lowputs(line);
+  }
+#endif
 #endif
 
   /* Hand over to the common NuttX start logic.  nx_start() initialises the
