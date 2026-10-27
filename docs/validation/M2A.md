@@ -55,3 +55,21 @@ GPIO1 IRQ 覆盖哪些 pad。
 
 通过条件（P-I2C-01 前半）：100 kHz 下写地址 + 重复 START 读至少 1000 次无错，
 NACK/超时返回有限且可诊断；`0x10` 读到 `0x23`。
+
+### 已从 HAL 源码提取的初始化事实（`bf0_hal_i2c.c: HAL_I2C_Init`）
+
+- 控制器不是 STM32 风格：寄存器组为 `CR, TCR, IER, SR, DBR, SAR, LCR, WCR, RCCR,
+  BMR, DNR, ATR, FIFO, DBG`（`i2c.h` 结构体，偏移按顺序各 +4）。
+- **I²C 内核时钟按固定 48 MHz 计算**（源码注释 "always 48MHz"，不按 PCLK 推导）。
+- 主机模式：`CR = (dnf << DNF_Pos) | (I2C_MODE_FS << MODE_Pos) | I2C_CR_SCLE`。
+- 速率：`flv = ((clk + baud/2)/baud - dnf - 7 + 1) / 2`，写入 `LCR.FLV`；
+  100 kHz、dnf=0 时 `flv = ((48e6 + 50e3)/100e3 - 7 + 1)/2 = 237`。
+  `LCR.SLV` 写满（源码注释：标准模式只用于总线复位）。
+- 初始化尾部：`IER = 0`、`SAR = 本机地址`，然后按需使能。
+- 模块复位/使能走 `HAL_RCC_ResetModule(RCC_MOD_I2C1)`；本移植要把该宏展开成
+  具体寄存器位（**尚未核对**，属下一批第一件事）。
+- 100 kHz 下 1 字节事务约 90 µs，必须在任务上下文轮询并有超时；不能在 ISR 内传输。
+
+以上把 M2-A2 的初始化部分定死到“照抄公式 + 展开 RCC 位”。剩下的主机事务状态机
+（START / 地址 / DNR / FIFO / SR 标志）仍需逐条对照 `HAL_I2C_Master_Transmit` 与
+`HAL_I2C_Master_Receive` 实现后再上板；在读到 AW9523 的 ID 之前，不声称 I²C 可用。
