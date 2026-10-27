@@ -252,3 +252,38 @@ dump_tasks: irq 1076/2048 (52.5%) IDLE 736/4072 hpwork 392/4024 nsh_main 808/404
 - 帧解析需要能从失步中恢复（当前会长时间锁在错误位置，产生大量 resync/CRC）。
 
 仪器本身已验证可用：它把上面每一档都判成 FAIL 并给出分层计数，而不是判成 PASS。
+
+### 1.12 USART1 RX DMA（批次 C，进行中）
+
+按评审 §3 放弃“把逐字节 PIO 中断压到 10 µs”，转向循环 DMA 接收。
+
+已落地（`chips/sf32/sf32_dmarx.c`，`CONFIG_SF32_UART_DMARX` 默认 n）：
+
+| 项 | 值 / 来源 |
+| --- | --- |
+| DMAC1 基址 | `0x50081000`（register.h:443） |
+| USART1 RX 请求 | `5`（dma_config.h:22），默认映射 DMA1 Channel 7 |
+| 通道寄存器 | CCR/CNDTR/CPAR/CM0AR/CBSR，步长 `0x14`，首通道 +0x08 |
+| 请求选择 | CSELR1/CSELR2（+0xA8/+0xAC），每通道 8 位，通道 5–8 在 CSELR2 |
+| 中断 | `DMAC1_CH7_IRQn = 56` → NuttX IRQ 72（+16 系统异常） |
+| 缓冲 | 2 KiB（`SF32_UART_DMARX_BUFSIZE`，1 Mbaud 下 20.48 ms） |
+
+事件计数：`half/full/wraps/errors`，并提供 `sf32_dmarx_position(&wraps)`；
+**只读 CNDTR 无法区分“追上生产者”和“已被生产者绕过”**，所以位置与回绕计数一起返回，
+消费端必须按回绕差判断覆盖。
+
+**上板状态：NOT TESTED（首次尝试即卡住，未修复）。** 镜像 `975fe59b` 启动后打印
+`SF32:DMARX ready buffer=2048`，随后既没有 `pos=` 报告也没有 NSH——说明开启 DMAR 后
+系统被卡住（最可能是 DMA 中断未被正确清除或 IRQ 号/挂载有误，中断风暴）。
+板子已刷回正式镜像 `9c75f22a` 并确认正常进入 NSH。
+
+因此当前**不启用**该选项，也未把它接入 NuttX serial 环形缓冲；正式 console 仍是 PIO。
+下一步（按顺序、每步都要能观察到）：
+1. 用 `pos=` 报告前先不使能 USART `CR3.DMAR`，只让 DMA 从 RDR 取数不成立——
+   改为先只挂中断、验证 IRQ 72 能进一次并清标志；
+2. 再开 DMAR，确认半满/全满事件计数增长且不风暴；
+3. 最后接入 NuttX `dmarx`/`dmareceive` 路径，替换逐字节中断；
+4. 之后才做短包（IDLE）、跨半缓冲/回绕、持续流与故意过载恢复的验收。
+
+诊断镜像与配置：`configs/dmarx`（`CONFIG_SF32_UART_DMARX=y`），构建
+`evidence/build-sf32lb57gy-lcd-dmarx-20261027T034606Z-896`。

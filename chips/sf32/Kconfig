@@ -99,6 +99,33 @@ config SF32_ICACHE
 		does not help.  __start() therefore programs CFGCON.IC directly,
 		with the vendor's barrier order and the entry state recorded.
 
+config SF32_UART_DMARX
+	bool "USART1 receive by circular DMA (batch C)"
+	depends on ARCH_CHIP_SF32LB57
+	default n
+	---help---
+		Receive USART1 through DMAC1 channel 7 in circular mode instead of one
+		interrupt per byte.  2 KiB buffer in HPSYS RAM0 (plenty of margin at
+		1 Mbaud: 20.48 ms of line time), half-transfer and transfer-complete
+		notifications, and a wrap counter so the consumer can tell "caught up"
+		from "the producer lapped me".
+
+		STATUS: the register programming and the interrupt path exist, but this
+		is NOT yet verified on the board and does not deliver into the NuttX
+		serial ring.  Enabling it detaches nothing from the console - it is a
+		step towards the DMA receive path, not a finished one.  Leave it off
+		for anything that is not a DMA bring-up image.
+
+config SF32_UART_DMARX_BUFSIZE
+	int "USART1 DMA receive buffer size"
+	default 2048
+	range 256 8192
+	depends on SF32_UART_DMARX
+	---help---
+		Circular buffer for the DMA receive path.  2048 bytes is 20.48 ms of
+		line time at 1 Mbaud; that is a capacity budget, not a guarantee about
+		the longest acceptable interrupt latency.
+
 config SF32_GPIO
 	bool "SF32 GPIO pad ownership (M2-A1)"
 	default n

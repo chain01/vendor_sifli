@@ -1,0 +1,11 @@
+#
+# USART1 receive-by-DMA bring-up configuration (batch C).
+#
+# Same as configs/nsh plus the circular-DMA receive path.  This image is for
+# verifying the DMA programming and event accounting; delivery into the NuttX
+# serial ring is the next step, so the console still runs on the PIO path.
+#
+#include "../nsh/defconfig"
+
+CONFIG_SF32_UART_DMARX=y
+CONFIG_SF32_UART_DMARX_BUFSIZE=2048

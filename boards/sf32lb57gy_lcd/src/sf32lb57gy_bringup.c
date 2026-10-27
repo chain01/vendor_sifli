@@ -46,12 +46,16 @@
 #include <errno.h>
 #include <syslog.h>
 #include <sys/mount.h>
+#include <stdio.h>
 
 #include <nuttx/board.h>
 
 #include "sf32_pinmux.h"
 #include "include/sf32_gpio.h"
 #include "include/sf32_i2c.h"
+#ifdef CONFIG_SF32_UART_DMARX
+#include "include/sf32_dmarx.h"
+#endif
 
 /****************************************************************************
  * Public Functions
@@ -166,6 +170,54 @@ int board_app_initialize(uintptr_t arg)
            (unsigned long)i2c.flv, (unsigned long)i2c.sr,
            (unsigned long)i2c.enr1, (unsigned long)i2c.pad22,
            (unsigned long)i2c.pad23);
+  }
+#endif
+
+#ifdef CONFIG_SF32_UART_DMARX
+  /* Bring-up check for the DMA receive path: start it, give the host a fixed
+   * window to send a known pattern, then dump what the DMA actually delivered
+   * plus the event counters.  This runs once per boot and is only compiled
+   * into the DMA bring-up image - it is not a shell command and it does not
+   * pretend the receive path is finished.
+   */
+
+  {
+    struct sf32_dmarx_stats_s dma;
+    uint32_t wraps = 0;
+    uint32_t pos;
+    char line[160];
+    int i;
+    int off;
+
+    ret = sf32_dmarx_start(2048);
+    if (ret < 0)
+      {
+        syslog(LOG_ERR, "SF32:DMARX start failed: %d\n", -ret);
+        return ret;
+      }
+
+    syslog(LOG_INFO, "SF32:DMARX ready buffer=%u\n", 2048u);
+
+    /* Window for the host to send its pattern. */
+    usleep(2000000);
+
+    pos = sf32_dmarx_position(&wraps);
+    sf32_dmarx_stats(&dma);
+
+    syslog(LOG_INFO,
+           "SF32:DMARX pos=%lu wraps=%lu half=%lu full=%lu err=%lu\n",
+           (unsigned long)pos, (unsigned long)wraps,
+           (unsigned long)dma.half, (unsigned long)dma.full,
+           (unsigned long)dma.errors);
+
+    off = snprintf(line, sizeof(line), "SF32:DMARX data=");
+    for (i = 0; i < 24 && i < (int)pos && off < (int)sizeof(line) - 4; i++)
+      {
+        off += snprintf(&line[off], sizeof(line) - off, "%02x",
+                        sf32_dmarx_peek((uint32_t)i));
+      }
+
+    syslog(LOG_INFO, "%s\n", line);
   }
 #endif
 

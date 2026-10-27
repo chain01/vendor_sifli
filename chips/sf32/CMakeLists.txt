@@ -57,6 +57,13 @@ if(CONFIG_SF32_I2C)
   list(APPEND SRCS sf32_i2c.c)
 endif()
 
+# USART1 receive by circular DMA (batch C).  Default off and not yet wired to
+# the NuttX serial ring: see the Kconfig help.
+
+if(CONFIG_SF32_UART_DMARX)
+  list(APPEND SRCS sf32_dmarx.c)
+endif()
+
 # System tick: generic ARMv8-M SysTick with the measured core clock.
 
 if(CONFIG_TIMER_ARCH)
