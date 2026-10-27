@@ -75,7 +75,7 @@ config SF32_EARLY_DEBUG
 
 config SF32_USART1_RXBUFSIZE
 	int "USART1 receive ring size"
-	default 256
+	default 1024
 	range 64 8192
 	depends on ARCH_CHIP_SF32LB57
 	---help---
@@ -126,6 +126,16 @@ config SF32_UART_DMARX
 		serial ring.  Enabling it detaches nothing from the console - it is a
 		step towards the DMA receive path, not a finished one.  Leave it off
 		for anything that is not a DMA bring-up image.
+
+config SF32_UART_DMARX_SLICE
+	int "Bytes moved per delivery slice"
+	default 1024
+	range 64 2048
+	depends on SF32_UART_DMARX
+	---help---
+		Upper bound on how many bytes one delivery moves.  The rest stays in
+		the DMA buffer and is moved when the tty layer asks for more input, so
+		the interrupt stays short while the DMA keeps filling.
 
 config SF32_UART_DMARX_BUFSIZE
 	int "USART1 DMA receive buffer size"

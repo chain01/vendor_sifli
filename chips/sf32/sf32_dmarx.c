@@ -279,7 +279,13 @@ uint32_t sf32_dmarx_position(uint32_t *wraps)
 
   if (wraps != NULL)
     {
-      *wraps = g_dmarx_wraps;
+      /* Each half-transfer AND each transfer-complete event advances the
+       * producer by half a buffer, so the counter's unit is size/2, not size.
+       * Getting this wrong doubles the apparent position and makes the
+       * consumer deliver bytes that never arrived.
+       */
+
+      *wraps = g_dmarx_wraps * (g_dmarx_size / 2);
     }
 
   return produced;

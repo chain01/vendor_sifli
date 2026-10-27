@@ -166,6 +166,10 @@ static bool sf32_txready(struct uart_dev_s *dev);
 static bool sf32_txempty(struct uart_dev_s *dev);
 static int  sf32_interrupt(int irq, void *context, void *arg);
 
+#ifdef CONFIG_SF32_UART_DMARX
+static void sf32_dmarx_deliver(struct uart_dev_s *dev);
+#endif
+
 /****************************************************************************
  * Private Data
  ****************************************************************************/
@@ -505,6 +509,15 @@ static void sf32_rxint(struct uart_dev_s *dev, bool enable)
   if (enable)
     {
       g_sf32_usart1_rxon++;
+
+#ifdef CONFIG_SF32_UART_DMARX
+      /* The ring has room again: move the next slice out of the DMA buffer.
+       * This runs in thread context (uart_read), so it is the right place for
+       * work that would otherwise lengthen the interrupt.
+       */
+
+      sf32_dmarx_deliver(dev);
+#endif
 #ifdef CONFIG_SF32_UART_TEST
       if (g_usart1_rxoffstart != 0)
         {
@@ -631,96 +644,106 @@ static void sf32_dmarx_deliver(struct uart_dev_s *dev)
   struct uart_buffer_s *rxbuf = &dev->recv;
   uint32_t wraps;
   uint32_t pos = sf32_dmarx_position(&wraps);
-  uint32_t produced = wraps * CONFIG_SF32_UART_DMARX_BUFSIZE + pos;
-  uint32_t available;
-  uint32_t delivered = 0;
   uint32_t dma_size = 0;
   const uint8_t *dma_base = sf32_dmarx_buffer(&dma_size);
+  uint32_t produced;
+  uint32_t available;
+  uint32_t copied = 0;
   irqstate_t flags;
 
+  if (dma_size == 0)
+    {
+      return;
+    }
+
+  /* sf32_dmarx_position() already returns the advance in bytes. */
+  produced = wraps + pos;
   available = produced - g_dmarx_delivered;
 
-  if (available > CONFIG_SF32_UART_DMARX_BUFSIZE)
+  if (available > dma_size)
     {
-      /* The consumer was lapped: the oldest bytes are already gone.  Skip
-       * them explicitly rather than delivering stale data.
+      /* The consumer was lapped: those bytes are already gone.  Skip them
+       * explicitly instead of delivering stale data.
        */
 
       g_dmarx_overwrite++;
-      g_dmarx_delivered = produced - CONFIG_SF32_UART_DMARX_BUFSIZE;
-      available = CONFIG_SF32_UART_DMARX_BUFSIZE;
+      g_dmarx_delivered = produced - dma_size;
+      available = dma_size;
     }
 
   flags = uart_spinlock(dev, false);
 
-  while (available > 0)
+  /* Copy at most one slice per call.  The rest stays in the DMA buffer and is
+   * picked up when the tty layer asks for more input (sf32_rxint(true)), which
+   * it does as soon as the ring has room again.  Doing the whole batch here
+   * held the interrupt for hundreds of microseconds while the DMA kept
+   * filling - that was the measured 496 us handler.
+   */
+
+  while (available > 0 && copied < CONFIG_SF32_UART_DMARX_SLICE)
     {
       uint32_t head = rxbuf->head;
       uint32_t tail = rxbuf->tail;
       uint32_t free;
       uint32_t chunk;
       uint32_t offset;
+      uint32_t ring_left;
+      uint32_t src_left;
 
       free = (head >= tail) ? (rxbuf->size - 1 - (head - tail))
                             : (tail - head - 1);
       if (free == 0)
         {
-          g_dmarx_dropped += available;
-          g_dmarx_delivered += available;
           break;
         }
 
-      chunk = available < free ? available : free;
-
-      /* Wrap the copy at the DMA buffer end as well as at the ring end. */
-      offset = g_dmarx_delivered % CONFIG_SF32_UART_DMARX_BUFSIZE;
-      if (offset + chunk > CONFIG_SF32_UART_DMARX_BUFSIZE)
+      chunk = available;
+      if (chunk > free)
         {
-          chunk = CONFIG_SF32_UART_DMARX_BUFSIZE - offset;
+          chunk = free;
         }
 
-      /* Bulk copy: the source wraps at the DMA buffer end and the destination
-       * at the ring end, so split at both boundaries.
-       */
+      if (chunk > CONFIG_SF32_UART_DMARX_SLICE - copied)
+        {
+          chunk = CONFIG_SF32_UART_DMARX_SLICE - copied;
+        }
 
-      {
-        uint32_t ring_left = rxbuf->size - head;
-        uint32_t src_left = dma_size - offset;
-        uint32_t n = chunk;
+      offset    = g_dmarx_delivered % dma_size;
+      ring_left = rxbuf->size - head;
+      src_left  = dma_size - offset;
 
-        if (n > ring_left)
-          {
-            n = ring_left;
-          }
+      if (chunk > ring_left)
+        {
+          chunk = ring_left;
+        }
 
-        if (n > src_left)
-          {
-            n = src_left;
-          }
+      if (chunk > src_left)
+        {
+          chunk = src_left;
+        }
 
-        memcpy(&rxbuf->buffer[head], &dma_base[offset], n);
-        chunk = n;
-        head += n;
-        if (head >= rxbuf->size)
-          {
-            head = 0;
-          }
-      }
+      memcpy(&rxbuf->buffer[head], &dma_base[offset], chunk);
+
+      head += chunk;
+      if (head >= rxbuf->size)
+        {
+          head = 0;
+        }
 
       rxbuf->head = head;
       g_dmarx_delivered += chunk;
       available -= chunk;
-      delivered += chunk;
+      copied += chunk;
     }
 
   uart_spinunlock(dev, false, flags);
 
-  if (delivered > 0)
+  if (copied > 0)
     {
       uart_datareceived(dev);
     }
 }
-#endif
+#endif /* CONFIG_SF32_UART_DMARX */
 
 /****************************************************************************
  * Name: sf32_interrupt
