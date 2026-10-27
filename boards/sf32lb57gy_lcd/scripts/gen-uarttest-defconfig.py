@@ -21,6 +21,13 @@ CONFIG_ARCH_PERF_EVENTS=y
 # present in this image.
 CONFIG_SERIAL_TERMIOS=y
 
+# Optimisation is a measurement variable, not a style choice: the review pointed
+# out that the archived builds were CONFIG_DEBUG_NOOPT=y, i.e. -O0, so a slow
+# consumer could be mistaken for a slow receiver.  This image is optimised and
+# the comparison run keeps the unoptimised number from the earlier archive.
+# CONFIG_DEBUG_NOOPT is not set
+CONFIG_DEBUG_FULLOPT=y
+
 # Execute the XIP image through the I-cache.  Measured with it off: the USART
 # interrupt handler took ~340 us (docs/validation/M1D.md, batch B), i.e. 34
 # byte times at 1 Mbaud, and every burst lost its tail to ORE.  With it on the
