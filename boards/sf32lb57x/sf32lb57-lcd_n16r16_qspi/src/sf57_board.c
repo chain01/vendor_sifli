@@ -4,6 +4,7 @@
 #include <nuttx/board.h>
 #include <nuttx/fs/fs.h>
 #include <errno.h>
+#include <arch/chip/perf.h>
 #include <syslog.h>
 
 #if CONFIG_MM_REGIONS > 1
@@ -17,6 +18,10 @@ extern int sf57_nor_register(const char *path);
 int board_app_initialize(uintptr_t arg)
 {
   int ret;
+#ifdef CONFIG_SF57_CPUFREQ
+  ret = sf57_cpufreq_register();
+  if (ret < 0) syslog(LOG_ERR, "SF57 cpufreq: %d\n", ret);
+#endif
 
 #if CONFIG_MM_REGIONS > 1
   size_t bytes;

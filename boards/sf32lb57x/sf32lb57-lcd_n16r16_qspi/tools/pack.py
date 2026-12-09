@@ -38,7 +38,8 @@ def make_table(layout, loader, app):
                (l["CAL_BASE"], l["CAL_SIZE"]),
                (l["BOOT_STORAGE"], l["BOOT_LIMIT"]),
                (l["APP_BASE"], l["APP_LIMIT"]),
-               (l["FS_BASE"], l["FS_SIZE"]))
+               (l["FS_BASE"], l["FS_SIZE"]),
+               (l["BENCH_BASE"], l["BENCH_SIZE"]))
     previous_end = l["NOR_BASE"]
     for base, size in regions:
         if base < previous_end or base + size > end or (base | size) & 0xfff:

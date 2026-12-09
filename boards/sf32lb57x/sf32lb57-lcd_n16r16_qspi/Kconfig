@@ -1,2 +1,40 @@
 # SPDX-License-Identifier: Apache-2.0
-# Board-specific options belong here.
+config SF57_MEMSPEED
+	bool "SRAM, HyperRAM and NOR throughput benchmark"
+	depends on MTD && BUILTIN && MM_REGIONS > 1
+	help
+	  Register the memspeed NSH command. The last 64 KiB of NOR are
+	  reserved exclusively for its erase/program test.
+
+config SF57_CPUFREQ
+	bool "SF32LB57 HCPU frequency control"
+	depends on DEVFREQ && !CPUFREQ_DEFAULT_GOV_NULL && MTD
+	help
+	  Keep system time on the crystal, and run external memory on DLL2
+	  independently of the HCPU frequency selected through NuttX CPUFreq.
+
+choice
+	prompt "HCPU boot frequency" if SF57_CPUFREQ
+	depends on SF57_CPUFREQ
+	default SF57_BOOT_240
+
+config SF57_BOOT_48
+	bool "48 MHz"
+config SF57_BOOT_96
+	bool "96 MHz"
+config SF57_BOOT_144
+	bool "144 MHz"
+config SF57_BOOT_192
+	bool "192 MHz"
+config SF57_BOOT_240
+	bool "240 MHz"
+endchoice
+
+config SF57_BOOT_MHZ
+	int
+	depends on SF57_CPUFREQ
+	default 48 if SF57_BOOT_48
+	default 96 if SF57_BOOT_96
+	default 144 if SF57_BOOT_144
+	default 192 if SF57_BOOT_192
+	default 240

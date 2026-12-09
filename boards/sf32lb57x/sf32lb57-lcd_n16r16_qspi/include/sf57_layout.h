@@ -23,4 +23,7 @@
 #define SF57_SRAM_SIZE      0x0006fc00
 #define SF57_PSRAM_BASE     0x60000000
 #define SF57_PSRAM_SIZE     0x01000000
+/* Unallocated on this board; reserve the final 64 KiB for memspeed. */
+#define SF57_BENCH_BASE     0x12ff0000
+#define SF57_BENCH_SIZE     0x00010000
 #endif
