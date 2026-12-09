@@ -2,12 +2,17 @@
 set -euo pipefail
 board=$(cd "$(dirname "$0")/.." && pwd)
 root=$(cd "$board/../../../../.." && pwd)
-out=${1:-"$root/cmake_out/sf32lb57-lcd_n16r16_qspi_nsh"}
+profile=${2:-nsh}
+case "$profile" in
+  nsh|perf-o3|nsh-sram) ;;
+  *) echo "Expected nsh, perf-o3 or nsh-sram" >&2; exit 2 ;;
+esac
+out=${1:-"$root/cmake_out/sf32lb57-lcd_n16r16_qspi_${profile}"}
 out=$(realpath -m "$out")
 cc="$root/prebuilts/gcc/linux-x86_64/arm-none-eabi/bin/arm-none-eabi-gcc"
 objcopy="${cc%gcc}objcopy"
 cd "$root"
-./build.sh "./${board#"$root/"}"/configs/nsh --cmake -b "$out" -j8
+./build.sh "./${board#"$root/"}"/configs/"$profile" --cmake -b "$out" -j8
 mkdir -p "$out/images"
 flags=(-mcpu=cortex-m33 -mthumb -Os -ffreestanding -fno-builtin -nostdlib -I"$board/include" -I"$root/nuttx/arch/arm/src/sf32lb57x")
 "$cc" -E -P -x c -I"$board/include" "$board/boot/stage2.ld" -o "$out/stage2.ld"

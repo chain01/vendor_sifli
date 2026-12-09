@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 #include <nuttx/config.h>
+#include <nuttx/cache.h>
 #include <nuttx/mtd/mtd.h>
 #include <nuttx/mutex.h>
 #include <arch/board/sf57_layout.h>
@@ -39,8 +40,8 @@ static void record(const char *mem, const char *op, size_t bytes,
          elapsed, sf57_hclk_hz(), round);
 }
 
-/* Volatile accesses require every word to actually cross the bus. Four
- * independent accumulators avoid a single dependency chain on reads. */
+/* Volatile forces real CPU loads. The active MPU policy controls caching.
+ * Four independent accumulators avoid a single dependency chain. */
 static uint32_t stream_read(const volatile uint32_t *buf, size_t words)
 {
   uint32_t a = 0, b = 0, c = 0, d = 0;
@@ -78,7 +79,20 @@ static int ram_bench(const char *label, volatile uint32_t *buf, size_t words,
     {
       stream_write(buf, words, seed + j);
     }
+#ifdef CONFIG_SF57_PSRAM_WRITEBACK
+  uintptr_t addr = (uintptr_t)buf;
+  if (addr >= SF57_PSRAM_BASE && addr < SF57_PSRAM_BASE + SF57_PSRAM_SIZE)
+    {
+      up_clean_dcache(addr, addr + words * sizeof(*buf));
+    }
+#endif
   uint32_t wr = cycles() - start;
+#ifdef CONFIG_SF57_PSRAM_WRITEBACK
+  if (addr >= SF57_PSRAM_BASE && addr < SF57_PSRAM_BASE + SF57_PSRAM_SIZE)
+    {
+      up_invalidate_dcache(addr, addr + words * sizeof(*buf));
+    }
+#endif
   seed += repeats - 1;
   for (size_t i = 0; i < words; i++)
     {

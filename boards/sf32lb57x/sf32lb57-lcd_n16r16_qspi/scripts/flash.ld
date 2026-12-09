@@ -53,6 +53,10 @@ SECTIONS
   _framfuncs = LOADADDR(.ramfunc);
   .bss (NOLOAD) : {
     _sbss = .;
+    /* CoreMark's static byte array is passed to a list of pointers.
+     * The upstream algorithm requires an aligned data block. */
+    . = ALIGN(8);
+    *(.bss.static_memblk)
     *(.bss .bss.* COMMON)
     . = ALIGN(8);
     _ebss = .;

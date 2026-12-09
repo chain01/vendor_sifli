@@ -1,0 +1,3 @@
+#include "../nsh/defconfig"
+CONFIG_DEBUG_CUSTOMOPT=y
+CONFIG_DEBUG_OPTLEVEL="-O3"

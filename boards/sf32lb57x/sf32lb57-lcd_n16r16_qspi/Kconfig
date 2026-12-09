@@ -38,3 +38,20 @@ config SF57_BOOT_MHZ
 	default 144 if SF57_BOOT_144
 	default 192 if SF57_BOOT_192
 	default 240
+
+config SF57_PSRAM_WRITEBACK
+	bool "Write-back D-cache for the PSRAM heap"
+	depends on ARM_MPU && ARMV8M_DCACHE && MM_REGIONS > 1
+	default n
+	help
+	  Leave the bank uncached during the physical boot test, then mark it
+	  normal, non-shareable, write-back, read/write-allocate. DMA users
+	  must clean before device reads and invalidate after device writes.
+
+config SF57_NOR_READCACHE
+	bool "Enable D-cache line fills for memory-mapped NOR data"
+	depends on ARM_MPU && ARMV8M_DCACHE && MTD
+	default n
+	help
+	  Cache CPU reads of read-only mapped NOR data, including LittleFS.
+	  The MTD page-program and erase paths invalidate affected cache lines.

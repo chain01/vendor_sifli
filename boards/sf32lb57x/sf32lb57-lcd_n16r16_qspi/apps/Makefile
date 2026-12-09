@@ -10,4 +10,10 @@ PROGNAME += memspeed
 MAINSRC += memspeed.c
 STACKSIZE += 4096
 endif
+ifeq ($(CONFIG_SF57_MEMSPEED)$(CONFIG_SF57_CPUFREQ)$(CONFIG_ARM_MPU),yyy)
+PROGNAME += busread
+MAINSRC += busread.c
+ASRCS += read_bursts.S
+STACKSIZE += 4096
+endif
 include $(APPDIR)/Application.mk
