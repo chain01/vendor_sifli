@@ -20,17 +20,27 @@ int main(int argc, char *argv[])
   int result = 0;
   if (argc > 2) goto usage;
   if (sf57_perf_lock() < 0) return 1;
-  if (argc == 2 && !strcmp(argv[1], "check"))
+  bool rollover_test = argc == 2 && !strcmp(argv[1], "rollover");
+  if (argc == 2 && (rollover_test || !strcmp(argv[1], "check")))
     {
       volatile uint32_t *dwt = (uint32_t *)0xe0001004;
+      uint32_t window = rollover_test ? 3100000u : 100000u;
       uint64_t t0 = monotonic_us();
       uint32_t c0 = *dwt;
+      uint64_t previous = t0;
       uint64_t now;
       do
         {
           now = monotonic_us();
+          if (now < previous)
+            {
+              puts("cpuclk: monotonic clock moved backwards");
+              sf57_perf_unlock();
+              return 1;
+            }
+          previous = now;
         }
-      while (now - t0 < 100000);
+      while (now - t0 < window);
       uint32_t cycles = *dwt - c0;
       unsigned int khz = (uint64_t)cycles * 1000u / (now - t0);
       printf("CHECK khz=%u expected=%u us=%lu cycles=%lu\n",
@@ -57,6 +67,6 @@ int main(int argc, char *argv[])
   sf57_perf_unlock();
   return result;
 usage:
-  puts("usage: cpuclk [48|96|144|192|240|check]");
+  puts("usage: cpuclk [48|96|144|192|240|check|rollover]");
   return 1;
 }
