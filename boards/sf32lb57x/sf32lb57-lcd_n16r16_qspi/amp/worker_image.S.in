@@ -1,0 +1,8 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+.section .rodata.sf57_worker,"a",%progbits
+.balign 4
+.global sf57_worker_start
+.global sf57_worker_end
+sf57_worker_start:
+.incbin "@payload@"
+sf57_worker_end:

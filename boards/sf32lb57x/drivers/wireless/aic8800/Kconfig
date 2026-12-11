@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: Apache-2.0
+
+config SF57_WIFI
+	bool "SF32LB57 Wi-Fi module transport (AIC8800 over SDMMC2)"
+	select SF57_SDMMC2
+	select SF57_GPDMA
+	select SF57_AW9523
+	depends on SF57_BOARD_IO
+	default n
+	---help---
+		Enable SDMMC2 transport, GPDMA transfers, DAT1 interrupt hooks and
+		AW9523B power control for the on-board AIC8800 Wi-Fi module.
+
+config SF57_WIFI_PROBE
+	bool "Run the Wi-Fi SDIO probe at boot"
+	depends on SF57_WIFI
+	default y
+	---help---
+		Run SDIO enumeration (CMD0/CMD5/CMD3/CMD7/CMD52) during board init
+		and log the card identity.
+
+config SF57_WIFI_AIC
+	bool "AIC8800 Wi-Fi host driver and NuttX network interface"
+	depends on SF57_WIFI && NET && NET_ETHERNET && NET_IPv4 && NET_UDP && NET_TCP
+	default n
+	---help---
+		Enable the AIC8800D40LN/D80N U02C host driver, NuttX OSAL/SDIO/netdev
+		porting layer, and STA control APIs.

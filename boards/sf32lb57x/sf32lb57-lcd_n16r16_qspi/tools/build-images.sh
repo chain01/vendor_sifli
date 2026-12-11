@@ -4,8 +4,8 @@ board=$(cd "$(dirname "$0")/.." && pwd)
 root=$(cd "$board/../../../../.." && pwd)
 profile=${2:-nsh}
 case "$profile" in
-  nsh|perf-o3|nsh-sram) ;;
-  *) echo "Expected nsh, perf-o3 or nsh-sram" >&2; exit 2 ;;
+  nsh|peripherals|xts|rtc|perf-o3|amp-os|amp-o3|nsh-sram|usbtest|adb|wifi) ;;
+  *) echo "Expected nsh, peripherals, xts, rtc, perf-o3, amp-os, amp-o3, nsh-sram, usbtest, adb or wifi" >&2; exit 2 ;;
 esac
 out=${1:-"$root/cmake_out/sf32lb57-lcd_n16r16_qspi_${profile}"}
 out=$(realpath -m "$out")
@@ -14,7 +14,7 @@ objcopy="${cc%gcc}objcopy"
 cd "$root"
 ./build.sh "./${board#"$root/"}"/configs/"$profile" --cmake -b "$out" -j8
 mkdir -p "$out/images"
-flags=(-mcpu=cortex-m33 -mthumb -Os -ffreestanding -fno-builtin -nostdlib -I"$board/include" -I"$root/nuttx/arch/arm/src/sf32lb57x")
+flags=(-mcpu=cortex-m33 -mthumb -Os -ffreestanding -fno-builtin -nostdlib -I"$board/include" -I"$root/vendor/sifli/chips/sf32lb57x")
 "$cc" -E -P -x c -I"$board/include" "$board/boot/stage2.ld" -o "$out/stage2.ld"
 "$cc" "${flags[@]}" "$board/boot/stage2.S" "$board/boot/stage2.c" -T"$out/stage2.ld" -Wl,--build-id=none,-Map="$out/stage2.map" -o "$out/stage2.elf"
 "$objcopy" -O binary "$out/stage2.elf" "$out/stage2.bin"

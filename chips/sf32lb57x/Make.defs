@@ -1,0 +1,45 @@
+# SPDX-License-Identifier: Apache-2.0
+include armv8-m/Make.defs
+
+CHIP_ASRCS += sf57_reset.S
+CHIP_CSRCS += sf57_start.c sf57_irq.c sf57_clock.c sf57_serial.c sf57_pinmux.c
+
+ifeq ($(CONFIG_ARM_MPU),y)
+CHIP_CSRCS += sf57_mpu.c
+endif
+ifneq ($(CONFIG_MM_REGIONS),1)
+CHIP_CSRCS += sf57_psram.c
+endif
+ifeq ($(CONFIG_MTD),y)
+CHIP_CSRCS += sf57_nor.c
+endif
+ifeq ($(CONFIG_SF57_BOARD_IO),y)
+CHIP_CSRCS += sf57_gpio.c sf57_i2c.c sf57_spi.c
+endif
+ifeq ($(CONFIG_RTC),y)
+CHIP_CSRCS += sf57_rtc.c
+endif
+ifeq ($(CONFIG_SF57_TRNG),y)
+CHIP_CSRCS += sf57_rng.c
+endif
+ifeq ($(CONFIG_SF57_WDT),y)
+CHIP_CSRCS += sf57_wdt.c
+endif
+ifeq ($(CONFIG_SF57_SDCARD),y)
+CHIP_CSRCS += sf57_sdio.c
+endif
+ifneq ($(filter y,$(CONFIG_SF57_SDMMC2) $(CONFIG_SF57_WIFI)),)
+CHIP_CSRCS += sf57_sdmmc2.c
+endif
+ifeq ($(CONFIG_CRYPTO),y)
+CHIP_CSRCS += sf57_aes.c
+endif
+ifeq ($(CONFIG_SF57_GPDMA),y)
+CHIP_CSRCS += sf57_dma.c
+endif
+ifeq ($(CONFIG_ONESHOT),y)
+CHIP_CSRCS += sf57_oneshot.c
+endif
+ifeq ($(CONFIG_SF57_USBDEV),y)
+CHIP_CSRCS += sf57_usbdev.c
+endif

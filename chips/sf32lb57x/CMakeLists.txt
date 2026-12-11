@@ -1,0 +1,68 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# SiFli SF32LB57x SoC Chip Drivers (libarch)
+#
+
+set(SRCS
+  sf57_reset.S
+  sf57_start.c
+  sf57_irq.c
+  sf57_clock.c
+  sf57_serial.c
+  sf57_pinmux.c
+)
+
+if(CONFIG_ARM_MPU)
+  list(APPEND SRCS sf57_mpu.c)
+endif()
+
+if(CONFIG_MM_REGIONS GREATER 1)
+  list(APPEND SRCS sf57_psram.c)
+endif()
+
+if(CONFIG_MTD)
+  list(APPEND SRCS sf57_nor.c)
+endif()
+
+if(CONFIG_SF57_BOARD_IO)
+  list(APPEND SRCS sf57_gpio.c sf57_i2c.c sf57_spi.c)
+endif()
+
+if(CONFIG_RTC)
+  list(APPEND SRCS sf57_rtc.c)
+endif()
+
+if(CONFIG_SF57_TRNG)
+  list(APPEND SRCS sf57_rng.c)
+endif()
+
+if(CONFIG_SF57_WDT)
+  list(APPEND SRCS sf57_wdt.c)
+endif()
+
+if(CONFIG_SF57_SDCARD)
+  list(APPEND SRCS sf57_sdio.c)
+endif()
+
+if(CONFIG_SF57_SDMMC2 OR CONFIG_SF57_WIFI)
+  list(APPEND SRCS sf57_sdmmc2.c)
+endif()
+
+if(CONFIG_CRYPTO)
+  list(APPEND SRCS sf57_aes.c)
+endif()
+
+if(CONFIG_SF57_GPDMA)
+  list(APPEND SRCS sf57_dma.c)
+endif()
+
+if(CONFIG_ONESHOT)
+  list(APPEND SRCS sf57_oneshot.c)
+endif()
+
+if(CONFIG_SF57_USBDEV)
+  list(APPEND SRCS sf57_usbdev.c)
+endif()
+
+target_sources(arch PRIVATE ${SRCS})
+target_include_directories(arch PRIVATE ${CMAKE_CURRENT_LIST_DIR}/include)

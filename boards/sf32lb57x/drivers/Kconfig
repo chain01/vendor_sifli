@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# SiFli SF32LB57x Board-Level Shared Peripheral & Module Drivers
+#
+
+menu "SiFli SF32LB57x On-Board Drivers"
+source "$BINDIR/drivers/platform/ioexpander/Kconfig"
+source "$BINDIR/drivers/platform/wireless/Kconfig"
+endmenu

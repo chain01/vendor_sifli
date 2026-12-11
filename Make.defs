@@ -1,4 +1,4 @@
 # SPDX-License-Identifier: Apache-2.0
-ifneq ($(filter y,$(CONFIG_SF57_CPUFREQ) $(CONFIG_SF57_MEMSPEED)),)
+ifneq ($(filter y,$(CONFIG_SF57_CPUFREQ) $(CONFIG_SF57_MEMSPEED) $(CONFIG_SF57_BOARD_IO)),)
 CONFIGURED_APPS += $(APPDIR)/vendor/sifli/boards/sf32lb57x/sf32lb57-lcd_n16r16_qspi/apps
 endif

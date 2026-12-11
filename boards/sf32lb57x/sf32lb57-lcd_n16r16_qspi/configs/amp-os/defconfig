@@ -1,0 +1,3 @@
+#include "../nsh/defconfig"
+CONFIG_SF57_AMP_COREMARK=y
+# CONFIG_BENCHMARK_COREMARK is not set
