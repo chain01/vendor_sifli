@@ -2,8 +2,11 @@
 include armv8-m/Make.defs
 
 CHIP_ASRCS += sf57_reset.S
-CHIP_CSRCS += sf57_start.c sf57_irq.c sf57_clock.c sf57_serial.c sf57_pinmux.c
+CHIP_CSRCS += sf57_start.c sf57_irq.c sf57_clock.c sf57_pinmux.c
 
+ifneq ($(filter y,$(CONFIG_SF57_USART1) $(CONFIG_SF57_USART2) $(CONFIG_SF57_USART3)),)
+CHIP_CSRCS += sf57_serial.c
+endif
 ifeq ($(CONFIG_ARM_MPU),y)
 CHIP_CSRCS += sf57_mpu.c
 endif
@@ -13,10 +16,16 @@ endif
 ifeq ($(CONFIG_MTD),y)
 CHIP_CSRCS += sf57_nor.c
 endif
-ifeq ($(CONFIG_SF57_BOARD_IO),y)
-CHIP_CSRCS += sf57_gpio.c sf57_i2c.c sf57_spi.c
+ifeq ($(CONFIG_SF57_GPIO),y)
+CHIP_CSRCS += sf57_gpio.c
 endif
-ifeq ($(CONFIG_RTC),y)
+ifeq ($(CONFIG_SF57_I2C),y)
+CHIP_CSRCS += sf57_i2c.c
+endif
+ifeq ($(CONFIG_SF57_SPI),y)
+CHIP_CSRCS += sf57_spi.c
+endif
+ifneq ($(filter y,$(CONFIG_SF57_RTC) $(CONFIG_RTC)),)
 CHIP_CSRCS += sf57_rtc.c
 endif
 ifeq ($(CONFIG_SF57_TRNG),y)
@@ -31,13 +40,13 @@ endif
 ifneq ($(filter y,$(CONFIG_SF57_SDMMC2) $(CONFIG_SF57_WIFI)),)
 CHIP_CSRCS += sf57_sdmmc2.c
 endif
-ifeq ($(CONFIG_CRYPTO),y)
+ifneq ($(filter y,$(CONFIG_SF57_AES) $(CONFIG_CRYPTO)),)
 CHIP_CSRCS += sf57_aes.c
 endif
 ifeq ($(CONFIG_SF57_GPDMA),y)
 CHIP_CSRCS += sf57_dma.c
 endif
-ifeq ($(CONFIG_ONESHOT),y)
+ifneq ($(filter y,$(CONFIG_SF57_ONESHOT) $(CONFIG_ONESHOT)),)
 CHIP_CSRCS += sf57_oneshot.c
 endif
 ifeq ($(CONFIG_SF57_USBDEV),y)

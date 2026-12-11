@@ -27,10 +27,12 @@
 #include <arch/chip/perf.h>
 #include <arch/board/sf57_layout.h>
 #include <syslog.h>
-#if defined(CONFIG_SF57_BOARD_IO) || defined(CONFIG_SF57_GPDMA)
+#if defined(CONFIG_SF57_BOARD_IO) || defined(CONFIG_SF57_GPDMA) || \
+    defined(CONFIG_SF57_I2C) || defined(CONFIG_SF57_SPI) || \
+    defined(CONFIG_SF57_GPIO) || defined(CONFIG_SF57_SDCARD)
 #  include <arch/chip/peripherals.h>
 #endif
-#ifdef CONFIG_SF57_BOARD_IO
+#if defined(CONFIG_SF57_SPI) && defined(CONFIG_SPI_DRIVER)
 #  include <nuttx/spi/spi_transfer.h>
 #endif
 
@@ -247,8 +249,8 @@ int board_app_initialize(uintptr_t arg)
   ret = oneshot_register("/dev/oneshot", sf57_oneshot_initialize());
   if (ret < 0) syslog(LOG_ERR, "SF57 oneshot: %d\n", ret);
 #endif
-#ifdef CONFIG_SF57_BOARD_IO
-  struct i2c_master_s *i2c;
+#if defined(CONFIG_SF57_I2C1) || defined(CONFIG_SF57_WIFI) || defined(CONFIG_SF57_SDCARD)
+  FAR struct i2c_master_s *i2c = NULL;
 #endif
 #ifdef CONFIG_SF57_WDT
   ret = sf57_wdt_initialize();
@@ -317,21 +319,106 @@ int board_app_initialize(uintptr_t arg)
   if (ret < 0)
     syslog(LOG_WARNING, "SF57: NOR data setup returned %d\n", ret);
 #endif
-#ifdef CONFIG_SF57_BOARD_IO
-  /* J3 pins 26/28. PA34 is wired to a resistor ladder and may only
-   * be used as an input. Its individual keys require an ADC. */
+#ifdef CONFIG_SF57_GPIO
+  /* Expansion header J3 pins 26/28 (skip when used as USART1 RTS/CTS). */
 #  if !defined(CONFIG_USART1_IFLOWCONTROL) && !defined(CONFIG_USART1_OFLOWCONTROL)
   ret = sf57_gpio_register(41, GPIO_OUTPUT_PIN, false);
   if (ret < 0) return ret;
   ret = sf57_gpio_register(42, GPIO_INTERRUPT_BOTH_PIN, false);
   if (ret < 0) return ret;
 #  endif
-  i2c = sf57_i2c1_initialize(CONFIG_SF57_I2C1_SCL_PIN,
-                             CONFIG_SF57_I2C1_SDA_PIN);
+#endif
+
+#ifdef CONFIG_SF57_I2C1
+  i2c = sf57_i2c_initialize(1);
+  if (i2c == NULL)
+    {
+      syslog(LOG_ERR, "SF57 I2C1: init failed\n");
+      return -ENODEV;
+    }
+#  ifdef CONFIG_I2C_DRIVER
   ret = i2c_register(i2c, 1);
   if (ret < 0) return ret;
-  ret = spi_register(sf57_spi2_initialize(), 2);
-  if (ret < 0) return ret;
+#  endif
+#endif
+
+#ifdef CONFIG_SF57_I2C2
+  {
+    FAR struct i2c_master_s *bus = sf57_i2c_initialize(2);
+    if (bus == NULL)
+      {
+        syslog(LOG_ERR, "SF57 I2C2: init failed\n");
+      }
+#  ifdef CONFIG_I2C_DRIVER
+    else if ((ret = i2c_register(bus, 2)) < 0)
+      {
+        syslog(LOG_ERR, "SF57 I2C2: register failed %d\n", ret);
+      }
+#  endif
+  }
+#endif
+
+#ifdef CONFIG_SF57_I2C3
+  {
+    FAR struct i2c_master_s *bus = sf57_i2c_initialize(3);
+    if (bus == NULL)
+      {
+        syslog(LOG_ERR, "SF57 I2C3: init failed\n");
+      }
+#  ifdef CONFIG_I2C_DRIVER
+    else if ((ret = i2c_register(bus, 3)) < 0)
+      {
+        syslog(LOG_ERR, "SF57 I2C3: register failed %d\n", ret);
+      }
+#  endif
+  }
+#endif
+
+#ifdef CONFIG_SF57_I2C4
+  {
+    FAR struct i2c_master_s *bus = sf57_i2c_initialize(4);
+    if (bus == NULL)
+      {
+        syslog(LOG_ERR, "SF57 I2C4: init failed\n");
+      }
+#  ifdef CONFIG_I2C_DRIVER
+    else if ((ret = i2c_register(bus, 4)) < 0)
+      {
+        syslog(LOG_ERR, "SF57 I2C4: register failed %d\n", ret);
+      }
+#  endif
+  }
+#endif
+
+#ifdef CONFIG_SF57_SPI1
+  {
+    FAR struct spi_dev_s *spi = sf57_spi_initialize(1);
+    if (spi == NULL)
+      {
+        syslog(LOG_ERR, "SF57 SPI1: init failed\n");
+      }
+#  ifdef CONFIG_SPI_DRIVER
+    else if ((ret = spi_register(spi, 1)) < 0)
+      {
+        syslog(LOG_ERR, "SF57 SPI1: register failed %d\n", ret);
+      }
+#  endif
+  }
+#endif
+
+#ifdef CONFIG_SF57_SPI2
+  {
+    FAR struct spi_dev_s *spi = sf57_spi_initialize(2);
+    if (spi == NULL)
+      {
+        syslog(LOG_ERR, "SF57 SPI2: init failed\n");
+        return -ENODEV;
+      }
+#  ifdef CONFIG_SPI_DRIVER
+    ret = spi_register(spi, 2);
+    if (ret < 0) return ret;
+#  endif
+  }
 #endif
 
 #if defined(CONFIG_SF57_WIFI)

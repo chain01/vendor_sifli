@@ -8,9 +8,12 @@ set(SRCS
   sf57_start.c
   sf57_irq.c
   sf57_clock.c
-  sf57_serial.c
   sf57_pinmux.c
 )
+
+if(CONFIG_SF57_USART1 OR CONFIG_SF57_USART2 OR CONFIG_SF57_USART3)
+  list(APPEND SRCS sf57_serial.c)
+endif()
 
 if(CONFIG_ARM_MPU)
   list(APPEND SRCS sf57_mpu.c)
@@ -24,11 +27,19 @@ if(CONFIG_MTD)
   list(APPEND SRCS sf57_nor.c)
 endif()
 
-if(CONFIG_SF57_BOARD_IO)
-  list(APPEND SRCS sf57_gpio.c sf57_i2c.c sf57_spi.c)
+if(CONFIG_SF57_GPIO)
+  list(APPEND SRCS sf57_gpio.c)
 endif()
 
-if(CONFIG_RTC)
+if(CONFIG_SF57_I2C)
+  list(APPEND SRCS sf57_i2c.c)
+endif()
+
+if(CONFIG_SF57_SPI)
+  list(APPEND SRCS sf57_spi.c)
+endif()
+
+if(CONFIG_SF57_RTC OR CONFIG_RTC)
   list(APPEND SRCS sf57_rtc.c)
 endif()
 
@@ -48,7 +59,7 @@ if(CONFIG_SF57_SDMMC2 OR CONFIG_SF57_WIFI)
   list(APPEND SRCS sf57_sdmmc2.c)
 endif()
 
-if(CONFIG_CRYPTO)
+if(CONFIG_SF57_AES OR CONFIG_CRYPTO)
   list(APPEND SRCS sf57_aes.c)
 endif()
 
@@ -56,7 +67,7 @@ if(CONFIG_SF57_GPDMA)
   list(APPEND SRCS sf57_dma.c)
 endif()
 
-if(CONFIG_ONESHOT)
+if(CONFIG_SF57_ONESHOT OR CONFIG_ONESHOT)
   list(APPEND SRCS sf57_oneshot.c)
 endif()
 

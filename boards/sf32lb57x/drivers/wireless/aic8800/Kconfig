@@ -4,8 +4,8 @@ config SF57_WIFI
 	bool "SF32LB57 Wi-Fi module transport (AIC8800 over SDMMC2)"
 	select SF57_SDMMC2
 	select SF57_GPDMA
+	select SF57_I2C1
 	select SF57_AW9523
-	depends on SF57_BOARD_IO
 	default n
 	---help---
 		Enable SDMMC2 transport, GPDMA transfers, DAT1 interrupt hooks and

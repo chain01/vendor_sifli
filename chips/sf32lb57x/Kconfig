@@ -26,7 +26,6 @@ config ARCH_CHIP_SF32LB57X
 	select ARCH_SETJMP_H
 	select ARCH_HAVE_SETJMP
 	select ARCH_HAVE_SERIAL_TERMIOS
-	select USART1_SERIALDRIVER
 	select TIMER_ARCH
 	select TIMER
 	select ARMV8M_SYSTICK
@@ -37,14 +36,17 @@ endchoice
 
 if ARCH_CHIP_SF32LB57X
 
+# ---------------------------------------------------------------------------
+# Clock, Memory and Cache
+# ---------------------------------------------------------------------------
 menu "SF32LB57x Clock, Memory and Cache"
 
 config SF57_CPUFREQ
-	bool "SF32LB57 HCPU frequency control"
+	bool "HCPU dynamic frequency control (CPUFreq)"
 	depends on DEVFREQ && !CPUFREQ_DEFAULT_GOV_NULL && MTD
 	---help---
-		Keep system time on the crystal, and run external memory on DLL2
-		independently of the HCPU frequency selected through NuttX CPUFreq.
+		Keep system time on the 48 MHz crystal and run external memory on
+		DLL2 independently of the HCPU frequency selected via CPUFreq.
 
 choice
 	prompt "HCPU boot frequency" if SF57_CPUFREQ
@@ -73,82 +75,458 @@ config SF57_BOOT_MHZ
 	default 240
 
 config SF57_PSRAM_WRITEBACK
-	bool "Write-back D-cache for the PSRAM heap"
+	bool "Write-back D-cache for HyperRAM/PSRAM heap"
 	depends on ARM_MPU && ARMV8M_DCACHE && MM_REGIONS > 1
 	default n
 	---help---
-		Leave the bank uncached during the physical boot test, then mark it
-		normal, non-shareable, write-back, read/write-allocate. DMA users
-		must clean before device reads and invalidate after device writes.
+		Mark the 16 MiB PSRAM bank as normal write-back cacheable after boot
+		validation. DMA drivers must clean/invalidate affected cache lines.
 
 config SF57_PSRAM_FULL_TEST
-	bool "Full 16 MiB PSRAM scan during boot"
+	bool "Full 16 MiB PSRAM memory test during boot"
 	default n
 	---help---
-		Write and verify two complete patterns across the PSRAM bank.
-		Keep disabled during normal boots and enable in performance
-		test configurations that require a full memory scan.
+		Run a full-bank write/verify pass at boot instead of fast sampling.
 
 config SF57_NOR_READCACHE
-	bool "Enable D-cache line fills for memory-mapped NOR data"
+	bool "Enable D-cache line fills for memory-mapped NOR"
 	depends on ARM_MPU && ARMV8M_DCACHE && MTD
 	default n
 	---help---
-		Cache CPU reads of read-only mapped NOR data, including LittleFS.
-		The MTD page-program and erase paths invalidate affected cache lines.
+		Cache CPU reads of memory-mapped NOR data (including LittleFS).
+		MTD erase/program paths invalidate affected cache lines.
 
 endmenu
 
-menu "SF32LB57x On-Chip Peripherals"
+# ---------------------------------------------------------------------------
+# Peripheral Selection (configurable in menuconfig)
+# ---------------------------------------------------------------------------
+menu "SF32LB57x Peripheral Selection"
+
+# --- USART1 / USART2 / USART3 ---
+menu "UART / USART Interfaces"
+
+config SF57_USART1
+	bool "USART1"
+	default y
+	select USART1_SERIALDRIVER
+	---help---
+		Enable HCPU USART1 (0x50084000, IRQ 59).
+
+if SF57_USART1
+
+config SF57_USART1_USE_FREEIO
+	bool "Route USART1 TX/RX via FreeIO matrix (instead of fixed PA18/PA19)"
+	default n
+	---help---
+		By default USART1 uses fixed alternate-function pads PA18 (RX) and
+		PA19 (TX) matching ROM boot handoff. Enable to route via FreeIO.
+
+config SF57_USART1_TX_PIN
+	int "USART1 TX PA pin"
+	default 19
+	range 0 57
+	depends on SF57_USART1_USE_FREEIO
+
+config SF57_USART1_RX_PIN
+	int "USART1 RX PA pin"
+	default 18
+	range 0 57
+	depends on SF57_USART1_USE_FREEIO
+
+config SF57_USART1_RTS_PIN
+	int "USART1 RTS PA pin (FreeIO)"
+	default 41
+	range 0 57
+	depends on USART1_IFLOWCONTROL || USART1_OFLOWCONTROL
+
+config SF57_USART1_CTS_PIN
+	int "USART1 CTS PA pin (FreeIO)"
+	default 42
+	range 0 57
+	depends on USART1_IFLOWCONTROL || USART1_OFLOWCONTROL
+
+endif # SF57_USART1
+
+config SF57_USART2
+	bool "USART2"
+	default n
+	select USART2_SERIALDRIVER
+	---help---
+		Enable HCPU USART2 (0x50085000, IRQ 74) routed via FreeIO.
+
+if SF57_USART2
+
+config SF57_USART2_TX_PIN
+	int "USART2 TX PA pin (FreeIO)"
+	default 26
+	range 0 57
+
+config SF57_USART2_RX_PIN
+	int "USART2 RX PA pin (FreeIO)"
+	default 27
+	range 0 57
+
+config SF57_USART2_RTS_PIN
+	int "USART2 RTS PA pin (FreeIO)"
+	default 28
+	range 0 57
+	depends on USART2_IFLOWCONTROL || USART2_OFLOWCONTROL
+
+config SF57_USART2_CTS_PIN
+	int "USART2 CTS PA pin (FreeIO)"
+	default 29
+	range 0 57
+	depends on USART2_IFLOWCONTROL || USART2_OFLOWCONTROL
+
+endif # SF57_USART2
+
+config SF57_USART3
+	bool "USART3"
+	default n
+	select USART3_SERIALDRIVER
+	---help---
+		Enable HCPU USART3 (0x50086000, IRQ 95) routed via FreeIO.
+
+if SF57_USART3
+
+config SF57_USART3_TX_PIN
+	int "USART3 TX PA pin (FreeIO)"
+	default 47
+	range 0 57
+
+config SF57_USART3_RX_PIN
+	int "USART3 RX PA pin (FreeIO)"
+	default 48
+	range 0 57
+
+config SF57_USART3_RTS_PIN
+	int "USART3 RTS PA pin (FreeIO)"
+	default 49
+	range 0 57
+	depends on USART3_IFLOWCONTROL || USART3_OFLOWCONTROL
+
+config SF57_USART3_CTS_PIN
+	int "USART3 CTS PA pin (FreeIO)"
+	default 50
+	range 0 57
+	depends on USART3_IFLOWCONTROL || USART3_OFLOWCONTROL
+
+endif # SF57_USART3
+
+endmenu # UART / USART Interfaces
+
+# --- I2C1 / I2C2 / I2C3 / I2C4 ---
+menu "I2C Master Interfaces"
+
+config SF57_I2C
+	bool
+	default n
+
+config SF57_I2C1
+	bool "I2C1"
+	default n
+	select SF57_I2C
+	select I2C
+	---help---
+		Enable HCPU I2C1 master controller (0x5009c000, IRQ 61) via FreeIO.
+
+if SF57_I2C1
+
+config SF57_I2C1_SCL_PIN
+	int "I2C1 SCL PA pin (FreeIO)"
+	default 22
+	range 0 57
+
+config SF57_I2C1_SDA_PIN
+	int "I2C1 SDA PA pin (FreeIO)"
+	default 23
+	range 0 57
+
+config SF57_I2C1_FREQ
+	int "I2C1 default bus frequency (Hz)"
+	default 100000
+	range 50000 400000
+
+endif # SF57_I2C1
+
+config SF57_I2C2
+	bool "I2C2"
+	default n
+	select SF57_I2C
+	select I2C
+	---help---
+		Enable HCPU I2C2 master controller (0x5009d000, IRQ 76) via FreeIO.
+
+if SF57_I2C2
+
+config SF57_I2C2_SCL_PIN
+	int "I2C2 SCL PA pin (FreeIO)"
+	default 24
+	range 0 57
+
+config SF57_I2C2_SDA_PIN
+	int "I2C2 SDA PA pin (FreeIO)"
+	default 25
+	range 0 57
+
+config SF57_I2C2_FREQ
+	int "I2C2 default bus frequency (Hz)"
+	default 100000
+	range 50000 400000
+
+endif # SF57_I2C2
+
+config SF57_I2C3
+	bool "I2C3"
+	default n
+	select SF57_I2C
+	select I2C
+	---help---
+		Enable HCPU I2C3 master controller (0x5009e000, IRQ 93) via FreeIO.
+
+if SF57_I2C3
+
+config SF57_I2C3_SCL_PIN
+	int "I2C3 SCL PA pin (FreeIO)"
+	default 43
+	range 0 57
+
+config SF57_I2C3_SDA_PIN
+	int "I2C3 SDA PA pin (FreeIO)"
+	default 44
+	range 0 57
+
+config SF57_I2C3_FREQ
+	int "I2C3 default bus frequency (Hz)"
+	default 100000
+	range 50000 400000
+
+endif # SF57_I2C3
+
+config SF57_I2C4
+	bool "I2C4"
+	default n
+	select SF57_I2C
+	select I2C
+	---help---
+		Enable HCPU I2C4 master controller (0x5009f000, IRQ 78) via FreeIO.
+
+if SF57_I2C4
+
+config SF57_I2C4_SCL_PIN
+	int "I2C4 SCL PA pin (FreeIO)"
+	default 45
+	range 0 57
+
+config SF57_I2C4_SDA_PIN
+	int "I2C4 SDA PA pin (FreeIO)"
+	default 46
+	range 0 57
+
+config SF57_I2C4_FREQ
+	int "I2C4 default bus frequency (Hz)"
+	default 100000
+	range 50000 400000
+
+endif # SF57_I2C4
+
+endmenu # I2C Master Interfaces
+
+# --- SPI1 / SPI2 ---
+menu "SPI Master Interfaces"
+
+config SF57_SPI
+	bool
+	default n
+
+config SF57_SPI1
+	bool "SPI1"
+	default n
+	select SF57_SPI
+	select SPI
+	select SPI_EXCHANGE
+	---help---
+		Enable HCPU SPI1 master controller (0x50095000, IRQ 60) via FreeIO.
+
+if SF57_SPI1
+
+config SF57_SPI1_CLK_PIN
+	int "SPI1 CLK PA pin (FreeIO)"
+	default 31
+	range 0 57
+
+config SF57_SPI1_DIO_PIN
+	int "SPI1 MOSI/DIO PA pin (FreeIO)"
+	default 32
+	range 0 57
+
+config SF57_SPI1_DI_PIN
+	int "SPI1 MISO/DI PA pin (FreeIO)"
+	default 33
+	range 0 57
+
+config SF57_SPI1_CS_PIN
+	int "SPI1 software CS PA pin"
+	default 30
+	range 0 57
+
+config SF57_SPI1_DMA
+	bool "Use GPDMA for SPI1 transfers"
+	depends on SF57_GPDMA
+	default n
+
+endif # SF57_SPI1
+
+config SF57_SPI2
+	bool "SPI2"
+	default n
+	select SF57_SPI
+	select SPI
+	select SPI_EXCHANGE
+	---help---
+		Enable HCPU SPI2 master controller (0x50096000, IRQ 75) via FreeIO.
+
+if SF57_SPI2
+
+config SF57_SPI2_CLK_PIN
+	int "SPI2 CLK PA pin (FreeIO)"
+	default 39
+	range 0 57
+
+config SF57_SPI2_DIO_PIN
+	int "SPI2 MOSI/DIO PA pin (FreeIO)"
+	default 37
+	range 0 57
+
+config SF57_SPI2_DI_PIN
+	int "SPI2 MISO/DI PA pin (FreeIO)"
+	default 38
+	range 0 57
+
+config SF57_SPI2_CS_PIN
+	int "SPI2 software CS PA pin"
+	default 40
+	range 0 57
+
+config SF57_SPI2_DMA
+	bool "Use GPDMA for SPI2 transfers"
+	depends on SF57_GPDMA
+	default y
+
+endif # SF57_SPI2
+
+endmenu # SPI Master Interfaces
+
+# --- GPIO & DMA ---
+menu "GPIO and DMA"
+
+config SF57_GPIO
+	bool "GPIO1 controller (PA00..PA57)"
+	default n
+	depends on DEV_GPIO
+	---help---
+		Enable SF32LB57 HCPU GPIO1 character device lower-half driver.
 
 config SF57_GPDMA
-	bool "SF32LB57 GPDMA controller"
+	bool "GPDMA1 controller (8 channels)"
 	select ARCH_DMA
 	default n
 	---help---
-		Enable the native NuttX channel interface for the eight-channel HCPU
-		GPDMA controller.
+		Enable the native NuttX DMA channel interface for HCPU DMAC1.
 
-config SF57_TRNG
-	bool "SF32LB57 hardware TRNG"
-	depends on ARCH_HAVE_RNG
-	default y
-	---help---
-		Register the SF32LB57 TRNG as /dev/random and /dev/urandom.
+endmenu # GPIO and DMA
 
-config SF57_WDT
-	bool "SF32LB57 watchdog lower-half (IWDT)"
-	depends on WATCHDOG
-	default n
-	---help---
-		Register the SF32LB57 IWDT as /dev/watchdog0.
+# --- SDMMC & USB ---
+menu "Storage and Connectivity (SDMMC / USB)"
 
 config SF57_SDCARD
-	bool "SF32LB57 SDMMC1 (TF card slot)"
+	bool "SDMMC1 (TF / SD card slot)"
 	depends on MMCSD
 	depends on SCHED_HPWORK
 	select MMCSD_SDIO
 	select SDIO_BLOCKSETUP
 	default n
 	---help---
-		Enable SDMMC1 SDIO controller for the board TF socket.
+		Enable SDMMC1 SDIO controller (0x50045000, IRQ 79) for TF card slot.
+
+if SF57_SDCARD
+
+config SF57_SDCARD_CLK_PIN
+	int "SD1 clock PA pin"
+	default 8
+	range 0 57
+
+config SF57_SDCARD_CMD_PIN
+	int "SD1 command PA pin"
+	default 9
+	range 0 57
+
+config SF57_SDCARD_D0_PIN
+	int "SD1 data0 PA pin"
+	default 10
+	range 0 57
+
+endif # SF57_SDCARD
 
 config SF57_SDMMC2
-	bool "SF32LB57 SDMMC2 (SDIO host transport)"
+	bool "SDMMC2 (SDIO host transport)"
 	select SF57_GPDMA
 	default n
 	---help---
-		Enable the SF32LB57 on-chip SDMMC2 SDIO transport with GPDMA and
-		DAT1 interrupt support (used by on-board SDIO Wi-Fi modules).
+		Enable SF32LB57 on-chip SDMMC2 (0x50046000, IRQ 81) SDIO transport
+		with GPDMA and DAT1 interrupt support.
 
 config SF57_USBDEV
-	bool "SF32LB57 USB device controller (Mentor MUSB)"
+	bool "USB 2.0 full-speed device controller (Mentor MUSB)"
+	default n
+	select USBDEV
+	---help---
+		Enable on-chip USBC controller (0x50047000, IRQ 92, PA35/PA36).
+
+endmenu # Storage and Connectivity
+
+# --- Timers, Watchdog, RTC & Crypto ---
+menu "Timers, Watchdog, RTC and Security"
+
+config SF57_RTC
+	bool "Hardware RTC (AON domain)"
+	default y if RTC
+	depends on RTC
+	---help---
+		Enable SF32LB57 RTC lower-half driver (0x500cb000).
+
+config SF57_ONESHOT
+	bool "LPTIM1 hardware oneshot timer"
+	default y if ONESHOT
+	depends on ONESHOT
+	---help---
+		Enable calibrated LPTIM1 hardware oneshot timer (/dev/oneshot).
+
+config SF57_WDT
+	bool "Independent watchdog (IWDT)"
+	depends on WATCHDOG
 	default n
 	---help---
-		Bring up the on-chip Mentor MUSB device controller (USBC at
-		0x50047000, IRQ 92) and connect it to the host.
+		Register SF32LB57 IWDT (0x500cc000) as /dev/watchdog0.
 
-endmenu
+config SF57_TRNG
+	bool "Hardware TRNG (/dev/random, /dev/urandom)"
+	depends on ARCH_HAVE_RNG
+	default y
+	---help---
+		Register SF32LB57 TRNG (0x5000f000) as hardware entropy provider.
+
+config SF57_AES
+	bool "Hardware AES accelerator (128/192/256 ECB/CBC/CTR)"
+	default y if CRYPTO
+	depends on CRYPTO
+	---help---
+		Enable SF32LB57 hardware AES accelerator (0x5000d000) via /dev/crypto.
+
+endmenu # Timers, Watchdog, RTC and Security
+
+endmenu # SF32LB57x Peripheral Selection
 
 endif # ARCH_CHIP_SF32LB57X
 endif # ARCH_CHIP_CUSTOM

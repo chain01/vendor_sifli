@@ -4,81 +4,16 @@
 #
 
 config SF57_BOARD_IO
-	bool "GPIO, I2C1 and SPI2 on the SF32LB57 LCD board"
-	depends on DEV_GPIO && I2C_DRIVER && SPI_DRIVER && SPI_EXCHANGE
+	bool "Enable default SF32LB57-LCD board I/O bundle (GPIO + I2C1 + SPI2)"
+	select SF57_GPIO if DEV_GPIO
+	select SF57_I2C1
+	select SF57_SPI2
 	---help---
-		Register the expansion header GPIO pins, the I2C1 master and a
-		four-wire SPI2 master.
-
-menu "SF32LB57-LCD Board Pin Routing"
-
-config SF57_I2C1_SCL_PIN
-	int "I2C1 SCL PA pin"
-	default 22
-	range 0 57
-	depends on SF57_BOARD_IO
-
-config SF57_I2C1_SDA_PIN
-	int "I2C1 SDA PA pin"
-	default 23
-	range 0 57
-	depends on SF57_BOARD_IO
-
-config SF57_SPI2_CLK_PIN
-	int "SPI2 clock PA pin"
-	default 39
-	range 0 57
-	depends on SF57_BOARD_IO
-
-config SF57_SPI2_DIO_PIN
-	int "SPI2 output PA pin"
-	default 37
-	range 0 57
-	depends on SF57_BOARD_IO
-
-config SF57_SPI2_DI_PIN
-	int "SPI2 input PA pin"
-	default 38
-	range 0 57
-	depends on SF57_BOARD_IO
-
-config SF57_SPI2_CS_PIN
-	int "SPI2 chip select PA pin"
-	default 40
-	range 0 57
-	depends on SF57_BOARD_IO
-
-config SF57_USART1_RTS_PIN
-	int "USART1 RTS PA pin"
-	default 41
-	range 0 57
-	depends on USART1_OFLOWCONTROL
-
-config SF57_USART1_CTS_PIN
-	int "USART1 CTS PA pin"
-	default 42
-	range 0 57
-	depends on USART1_IFLOWCONTROL
-
-config SF57_SDCARD_CLK_PIN
-	int "SD1 clock PA pin"
-	default 8
-	range 0 57
-	depends on SF57_SDCARD
-
-config SF57_SDCARD_CMD_PIN
-	int "SD1 command PA pin"
-	default 9
-	range 0 57
-	depends on SF57_SDCARD
-
-config SF57_SDCARD_D0_PIN
-	int "SD1 data PA pin"
-	default 10
-	range 0 57
-	depends on SF57_SDCARD
-
-endmenu
+		Convenience preset that enables the board's default expansion
+		GPIOs, I2C1 (AW9523B/touch bus), and SPI2 master. Individual
+		peripherals (I2C1..4, SPI1..2, USART1..3, GPIO, etc.) can also be
+		enabled or customized directly under:
+		  System Type -> SiFli SF32LB57x Peripheral Selection.
 
 menu "SF32LB57-LCD Board Diagnostics and Benchmarks"
 

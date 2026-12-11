@@ -12,8 +12,9 @@ vendor/sifli/
 │   └── sf32lb57x/                       # SoC chip layer (CONFIG_ARCH_CHIP_CUSTOM_DIR)
 │       ├── CMakeLists.txt / Kconfig / Make.defs
 │       ├── include/                     # Symlinked as <arch/chip/*>
-│       └── sf57_*.c / sf57_reset.S      # Core, clock, MPU, NOR, PSRAM, UART, DMA, GPIO,
-│                                        # I2C, SPI, RTC, LPTIM oneshot, IWDT, TRNG, AES,
+│       └── sf57_*.c / sf57_reset.S      # Core, clock, MPU, NOR, PSRAM, multi-instance
+│                                        # USART1..3, I2C1..4, SPI1..2, GPDMA, GPIO,
+│                                        # RTC, LPTIM oneshot, IWDT, TRNG, AES,
 │                                        # MUSB USBDEV, SDMMC1 (SDIO), SDMMC2 transport
 └── boards/
     └── sf32lb57x/
@@ -30,6 +31,27 @@ vendor/sifli/
             ├── tools/                   # build-images.sh & pack.py
             └── configs/                 # nsh, peripherals, xts, rtc, perf-o3, amp-*, usbtest, adb, wifi
 ```
+
+## Peripheral Configuration (`menuconfig`)
+
+Peripherals and FreeIO pin mappings can be toggled individually via openvela's `menuconfig`:
+
+```bash
+cd /home/ubuntu/openvela
+./build.sh ./vendor/sifli/boards/sf32lb57x/sf32lb57-lcd_n16r16_qspi/configs/peripherals \
+           -B /home/ubuntu/openvela/cmake_out/sf57-peripherals --cmake menuconfig
+```
+
+Navigate to:
+`System Type` -> `SF32LB57x Peripheral Selection`
+
+Available configurable subsystems:
+- **UART / USART Interfaces**: `USART1` (fixed PA18/PA19 or FreeIO, optional RTS/CTS), `USART2` (FreeIO), `USART3` (FreeIO), integrated with NuttX `Device Drivers -> Serial Driver Support` (baud rate, buffer sizes, console selection).
+- **I2C Master Interfaces**: `I2C1`, `I2C2`, `I2C3`, `I2C4` (independent `/dev/i2c1`..`/dev/i2c4`, configurable FreeIO SCL/SDA pins and default frequency).
+- **SPI Master Interfaces**: `SPI1`, `SPI2` (independent `/dev/spi1`..`/dev/spi2`, configurable FreeIO CLK/MOSI/MISO/CS pins and optional per-bus GPDMA acceleration).
+- **GPIO and DMA**: `GPIO1` (PA00..PA57), `GPDMA1` (8 channels).
+- **Storage and Connectivity**: `SDMMC1` (TF/SD card), `SDMMC2` (SDIO Wi-Fi host transport), `USBDEV` (Mentor MUSB FS).
+- **Timers, Watchdog, RTC and Security**: `RTC` (AON), `LPTIM1` oneshot, `IWDT`, `TRNG`, `AES`.
 
 ## Build & Pack
 
