@@ -133,6 +133,12 @@ int sf57_aicwifi_initialize(void)
 int sf57_wifi_sta_connect(const char *ssid, const char *password,
                           unsigned int timeout_ms)
 {
+  return sf57_wifi_sta_connect_bssid(ssid, password, NULL, timeout_ms);
+}
+
+int sf57_wifi_sta_connect_bssid(const char *ssid, const char *password,
+                                const uint8_t *bssid, unsigned int timeout_ms)
+{
   int ret;
   char passphrase[64] = {0};
 
@@ -176,6 +182,11 @@ int sf57_wifi_sta_connect(const char *ssid, const char *password,
     {
       timeout_ms = 30000;
     }
+
+  {
+    uint8_t zero_bssid[6] = {0};
+    aci_wifi_set_sta_connect_bssid(bssid != NULL ? (uint8_t *)bssid : zero_bssid);
+  }
 
   aicwf_wifi_dev.wifi_mode = WIFI_MODE_STA;
   aic_wifi_mode_set(WIFI_MODE_STA);

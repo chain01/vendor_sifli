@@ -23,6 +23,28 @@
 
 #define WIFI_IFNAME "eth0"
 
+static int parse_bssid(const char *text, uint8_t out[6])
+{
+  unsigned int v[6];
+  if (sscanf(text, "%x:%x:%x:%x:%x:%x",
+             &v[0], &v[1], &v[2], &v[3], &v[4], &v[5]) != 6)
+    {
+      return -EINVAL;
+    }
+
+  for (int i = 0; i < 6; i++)
+    {
+      if (v[i] > 0xffu)
+        {
+          return -EINVAL;
+        }
+
+      out[i] = (uint8_t)v[i];
+    }
+
+  return 0;
+}
+
 static int show_address(void)
 {
   struct in_addr address;
@@ -147,11 +169,11 @@ static int read_password(char *password, size_t capacity)
   return ret;
 }
 
-static int connect_station(char *ssid, char *password)
+static int connect_station(char *ssid, char *password, const uint8_t *bssid)
 {
   int ret;
 
-  ret = sf57_wifi_sta_connect(ssid, password, 120000);
+  ret = sf57_wifi_sta_connect_bssid(ssid, password, bssid, 120000);
   if (password != NULL)
     {
       memset(password, 0, strlen(password));
@@ -206,7 +228,12 @@ static int scan_networks(void)
   for (unsigned int i = 0; i < count; i++)
     {
       wifi_ap_info_t *ap = &results.ap_info[i];
-      printf("%s channel=%u rssi=%d\n", ap->ssid, ap->channel,
+      printf("%s bssid=%02x:%02x:%02x:%02x:%02x:%02x band=%s ch=%u rssi=%d\n",
+             ap->ssid,
+             ap->bssid[0], ap->bssid[1], ap->bssid[2],
+             ap->bssid[3], ap->bssid[4], ap->bssid[5],
+             ap->channel > 14 ? "5G" : "2.4G",
+             ap->channel,
              (int8_t)ap->rssi);
     }
 
@@ -218,13 +245,27 @@ int main(int argc, FAR char *argv[])
 {
   int ret = 0;
 
-  if (argc == 3 && strcmp(argv[1], "connect") == 0)
+  if ((argc == 3 || argc == 4) && strcmp(argv[1], "connect") == 0)
     {
       char password[64] = {0};
+      uint8_t bssid[6];
+      const uint8_t *bssid_ptr = NULL;
+
+      if (argc == 4)
+        {
+          if (parse_bssid(argv[3], bssid) < 0)
+            {
+              printf("Invalid BSSID: %s\n", argv[3]);
+              return 1;
+            }
+
+          bssid_ptr = bssid;
+        }
+
       ret = read_password(password, sizeof(password));
       if (ret == 0)
         {
-          ret = connect_station(argv[2], password);
+          ret = connect_station(argv[2], password, bssid_ptr);
         }
 
       volatile char *wipe = password;
@@ -257,6 +298,22 @@ int main(int argc, FAR char *argv[])
       printf("AIC8800 loglevel=%u (0=NONE 1=CRT 2=ERR 3=WRN 4=INF 5=VRB)\n",
              sf57_wifi_get_log_level());
     }
+  else if ((argc == 2 || argc == 3) && strcmp(argv[1], "stats") == 0)
+    {
+      bool reset = (argc == 3 && strcmp(argv[2], "reset") == 0);
+      struct sf57_wifi_sdio_stats_s st;
+      sf57_wifi_get_sdio_stats(&st, reset);
+      printf("SDIO TX: calls=%lu bytes=%llu avg=%lu max=%lu\n",
+             (unsigned long)st.tx_calls,
+             (unsigned long long)st.tx_bytes,
+             (unsigned long)(st.tx_calls ? st.tx_bytes / st.tx_calls : 0),
+             (unsigned long)st.tx_max_len);
+      printf("SDIO RX: calls=%lu bytes=%llu avg=%lu max=%lu\n",
+             (unsigned long)st.rx_calls,
+             (unsigned long long)st.rx_bytes,
+             (unsigned long)(st.rx_calls ? st.rx_bytes / st.rx_calls : 0),
+             (unsigned long)st.rx_max_len);
+    }
   else if (argc == 2 && strcmp(argv[1], "bustest") == 0)
     {
       ret = sf57_wifi_bus_test();
@@ -264,7 +321,7 @@ int main(int argc, FAR char *argv[])
     }
   else
     {
-      printf("Usage: wifictl connect <ssid> | status | scan | disconnect | loglevel [0..5] | bustest\n");
+      printf("Usage: wifictl connect <ssid> [bssid] | status | scan | disconnect | loglevel [0..5] | stats [reset] | bustest\n");
       return 1;
     }
 

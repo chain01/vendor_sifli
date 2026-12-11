@@ -79,7 +79,7 @@ struct aic_task_start_s { struct aic_task_s *task; sem_t ready; };
 static int aic_to_nuttx_prio(int aic_prio)
 {
   int prio = 155 - aic_prio;
-  if (prio < 105) prio = 105;
+  if (prio < 90) prio = 90;
   if (prio > 160) prio = 160;
   return prio;
 }

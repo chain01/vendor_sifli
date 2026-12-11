@@ -22,8 +22,24 @@ struct sf57_wifi_sta_info_s
 
 /* AIC8800 host initialization and station control API. */
 int  sf57_aicwifi_initialize(void);
+struct sf57_wifi_sdio_stats_s
+{
+  uint32_t tx_calls;
+  uint32_t rx_calls;
+  uint64_t tx_bytes;
+  uint64_t rx_bytes;
+  uint32_t tx_max_len;
+  uint32_t rx_max_len;
+};
+
 int  sf57_wifi_sta_connect(FAR const char *ssid, FAR const char *password,
                            unsigned int timeout_ms);
+int  sf57_wifi_sta_connect_bssid(FAR const char *ssid,
+                                 FAR const char *password,
+                                 FAR const uint8_t *bssid,
+                                 unsigned int timeout_ms);
+void sf57_wifi_get_sdio_stats(FAR struct sf57_wifi_sdio_stats_s *stats,
+                              bool reset);
 int  sf57_wifi_sta_disconnect(void);
 int  sf57_wifi_sta_scan(void);
 bool sf57_wifi_sta_connected(void);

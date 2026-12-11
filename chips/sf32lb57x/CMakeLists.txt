@@ -55,6 +55,10 @@ if(CONFIG_SF57_SDCARD)
   list(APPEND SRCS sf57_sdio.c)
 endif()
 
+if(CONFIG_NET_ARCH_CHKSUM)
+  list(APPEND SRCS sf57_chksum.c)
+endif()
+
 if(CONFIG_SF57_SDMMC2 OR CONFIG_SF57_WIFI)
   list(APPEND SRCS sf57_sdmmc2.c)
 endif()

@@ -28,7 +28,7 @@
 
 extern int aic_net_if_vif_ready(net_if_t net_if);
 
-#define SF57_AIC_TXBUF_CNT 48
+#define SF57_AIC_TXBUF_CNT 64
 #define SF57_AIC_TXBUF_TH  (SF57_AIC_TXBUF_CNT / 2 - 2)
 
 #define SF57_AIC_RX_COUNT 64
@@ -210,7 +210,7 @@ int sf57_aic_net_register(void)
   lower->ops = &g_aic_net_ops;
   lower->rxtype = NETDEV_RX_DIRECT;
   lower->priority = 120;
-  atomic_set(&lower->quota[NETPKT_TX], 32);
+  atomic_set(&lower->quota[NETPKT_TX], 48);
   atomic_set(&lower->quota[NETPKT_RX], SF57_AIC_RX_COUNT);
   lower->netdev.d_lltype = NET_LL_ETHERNET;
 

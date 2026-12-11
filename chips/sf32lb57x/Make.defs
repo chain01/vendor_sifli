@@ -37,6 +37,9 @@ endif
 ifeq ($(CONFIG_SF57_SDCARD),y)
 CHIP_CSRCS += sf57_sdio.c
 endif
+ifeq ($(CONFIG_NET_ARCH_CHKSUM),y)
+CHIP_CSRCS += sf57_chksum.c
+endif
 ifneq ($(filter y,$(CONFIG_SF57_SDMMC2) $(CONFIG_SF57_WIFI)),)
 CHIP_CSRCS += sf57_sdmmc2.c
 endif

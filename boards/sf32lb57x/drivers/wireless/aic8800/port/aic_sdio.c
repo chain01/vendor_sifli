@@ -24,6 +24,9 @@
 #include "sdio_api.h"
 #include "sys_api.h"
 #include "wifi_def.h"
+#include "aic8800_wifi.h"
+
+static struct sf57_wifi_sdio_stats_s g_sdio_stats;
 
 struct aic_sdio_dev sdio_dev;
 
@@ -45,7 +48,7 @@ uint32_t sdio_oobirq_priority = 27;
 uint32_t sdio_pwrclt_priority = 31;
 uint32_t fhost_cntrl_priority = 25;
 uint32_t fhost_wpa_priority = 29;
-uint32_t fhost_tx_priority = 28;
+uint32_t fhost_tx_priority = 55;  /* NuttX 100: equal to app (100) for TX aggregation + fast TCP ACK */
 uint32_t fhost_rx_priority = 25;
 uint32_t fhost_tcack_priority = 29;
 uint32_t cli_cmd_priority = 39;
@@ -134,7 +137,7 @@ static void aic_dat1_handler(FAR void *arg)
 #  define CONFIG_SF57_WIFI_SDIO_RX_BUFS 64
 #endif
 #ifndef CONFIG_SF57_WIFI_SDIO_TX_AGGR
-#  define CONFIG_SF57_WIFI_SDIO_TX_AGGR 16
+#  define CONFIG_SF57_WIFI_SDIO_TX_AGGR 24
 #endif
 
 uint16_t aicwf_get_runtime_chipid(void)
@@ -283,26 +286,64 @@ static int aic_sdio_bulk(bool write, void *buffer, unsigned int address,
   return 0;
 }
 
+void sf57_wifi_get_sdio_stats(FAR struct sf57_wifi_sdio_stats_s *stats,
+                              bool reset)
+{
+  if (stats != NULL)
+    {
+      *stats = g_sdio_stats;
+    }
+
+  if (reset)
+    {
+      memset(&g_sdio_stats, 0, sizeof(g_sdio_stats));
+    }
+}
+
 int aicwf_sdio_readsb(uint32_t function, void *destination,
                       unsigned int address, int count)
 {
+  int ret;
   if (function != FUNC_1 || destination == NULL || count <= 0)
     {
       return -EINVAL;
     }
 
-  return aic_sdio_bulk(false, destination, address, count);
+  ret = aic_sdio_bulk(false, destination, address, count);
+  if (ret == 0)
+    {
+      g_sdio_stats.rx_calls++;
+      g_sdio_stats.rx_bytes += (uint32_t)count;
+      if ((uint32_t)count > g_sdio_stats.rx_max_len)
+        {
+          g_sdio_stats.rx_max_len = (uint32_t)count;
+        }
+    }
+
+  return ret;
 }
 
 int aicwf_sdio_writesb(uint32_t function, unsigned int address,
                        void *source, int count)
 {
+  int ret;
   if (function != FUNC_1 || source == NULL || count <= 0)
     {
       return -EINVAL;
     }
 
-  return aic_sdio_bulk(true, source, address, count);
+  ret = aic_sdio_bulk(true, source, address, count);
+  if (ret == 0)
+    {
+      g_sdio_stats.tx_calls++;
+      g_sdio_stats.tx_bytes += (uint32_t)count;
+      if ((uint32_t)count > g_sdio_stats.tx_max_len)
+        {
+          g_sdio_stats.tx_max_len = (uint32_t)count;
+        }
+    }
+
+  return ret;
 }
 
 int aicwf_sdio_writesb_msg(uint32_t function, unsigned int address,

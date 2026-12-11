@@ -54,7 +54,7 @@ config SF57_WIFI_SDIO_RX_BUFS
 
 config SF57_WIFI_SDIO_TX_AGGR
 	int "AIC8800 SDIO TX aggregation count"
-	default 16
+	default 24
 	range 2 32
 	---help---
 		Maximum number of TX frames aggregated per SDIO burst transfer.

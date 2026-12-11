@@ -127,6 +127,7 @@ static uint8_t  g_sd2_cccr[16];
 
 static uint8_t g_wifi_dma_buffer[SF57_WIFI_DMA_BUFSIZE] aligned_data(32);
 static FAR struct dma_chan_s *g_wifi_dma_chan;
+static int g_wifi_dma_last_dir = -1;
 static sem_t g_wifi_dma_sem;
 static bool g_wifi_dma_sem_ready;
 static bool g_wifi_card_irq_enabled;
@@ -719,6 +720,8 @@ static int sd2_transfer(bool write, uint8_t function, uint32_t address,
 
   FAR struct dma_dev_s *device = sf57_dma_get_device();
   FAR struct dma_chan_s *channel;
+  FAR uint8_t *dma_buf;
+  bool direct_dma;
   uint32_t response = 0;
   uint32_t arg;
   uint32_t dcr;
@@ -729,7 +732,7 @@ static int sd2_transfer(bool write, uint8_t function, uint32_t address,
   int stopped;
 
   if (buffer == NULL || length == 0 ||
-      length > sizeof(g_wifi_dma_buffer) ||
+      length > 65024u ||
       function > g_wifi_info.functions || address > 0x1ffff ||
       (increment && length > 0x20000u - address) ||
       (blocksize == 0 && length > 512) ||
@@ -750,6 +753,21 @@ static int sd2_transfer(bool write, uint8_t function, uint32_t address,
       sd2_host_irq(false);
     }
 
+  /* Use caller buffer directly when 32-byte cache-line aligned (zero copy);
+   * fall back to internal SRAM staging buffer for short/unaligned transfers.
+   */
+
+  direct_dma = (((uintptr_t)buffer >= 0x20000000u) &&
+                ((uintptr_t)buffer + length <= 0x20080000u) &&
+                (((uintptr_t)buffer & 31u) == 0) &&
+                ((length & 31u) == 0));
+  if (!direct_dma && length > sizeof(g_wifi_dma_buffer))
+    {
+      return -EINVAL;
+    }
+
+  dma_buf = direct_dma ? buffer : g_wifi_dma_buffer;
+
   if (g_wifi_dma_chan == NULL)
     {
       g_wifi_dma_chan = DMA_GET_CHAN(device, 2);
@@ -757,13 +775,20 @@ static int sd2_transfer(bool write, uint8_t function, uint32_t address,
         {
           return -EBUSY;
         }
+
+      g_wifi_dma_last_dir = -1;
     }
 
   channel = g_wifi_dma_chan;
-  ret = DMA_CONFIG(channel, &config);
-  if (ret < 0)
+  if (g_wifi_dma_last_dir != (int)write)
     {
-      return ret;
+      ret = DMA_CONFIG(channel, &config);
+      if (ret < 0)
+        {
+          return ret;
+        }
+
+      g_wifi_dma_last_dir = (int)write;
     }
 
   if (!g_wifi_dma_sem_ready)
@@ -781,19 +806,22 @@ static int sd2_transfer(bool write, uint8_t function, uint32_t address,
   g_wifi_dma_result = -EINPROGRESS;
   if (write)
     {
-      memcpy(g_wifi_dma_buffer, buffer, length);
-      if (dma_length > length)
+      if (!direct_dma)
         {
-          memset(g_wifi_dma_buffer + length, 0, dma_length - length);
+          memcpy(dma_buf, buffer, length);
+          if (dma_length > length)
+            {
+              memset(dma_buf + length, 0, dma_length - length);
+            }
         }
 
-      up_clean_dcache((uintptr_t)g_wifi_dma_buffer,
-                      (uintptr_t)g_wifi_dma_buffer + dma_length);
+      up_clean_dcache((uintptr_t)dma_buf,
+                      (uintptr_t)dma_buf + dma_length);
     }
   else
     {
-      up_invalidate_dcache((uintptr_t)g_wifi_dma_buffer,
-                           (uintptr_t)g_wifi_dma_buffer + dma_length);
+      up_invalidate_dcache((uintptr_t)dma_buf,
+                           (uintptr_t)dma_buf + dma_length);
     }
 
   count = blocksize == 0 ? length & 0x1ffu : length / blocksize;
@@ -812,8 +840,8 @@ static int sd2_transfer(bool write, uint8_t function, uint32_t address,
   putreg32(length - 1, SF57_SD2_DLR);
   putreg32(dcr, SF57_SD2_DCR);
   ret = DMA_START(channel, sd2_dma_done, NULL,
-                  write ? SF57_SD2_FIFO : (uintptr_t)g_wifi_dma_buffer,
-                  write ? (uintptr_t)g_wifi_dma_buffer : SF57_SD2_FIFO,
+                  write ? SF57_SD2_FIFO : (uintptr_t)dma_buf,
+                  write ? (uintptr_t)dma_buf : SF57_SD2_FIFO,
                   dma_length);
   if (ret < 0)
     {
@@ -884,9 +912,12 @@ stop:
     }
   else if (!write)
     {
-      up_invalidate_dcache((uintptr_t)g_wifi_dma_buffer,
-                           (uintptr_t)g_wifi_dma_buffer + dma_length);
-      memcpy(buffer, g_wifi_dma_buffer, length);
+      up_invalidate_dcache((uintptr_t)dma_buf,
+                           (uintptr_t)dma_buf + dma_length);
+      if (!direct_dma)
+        {
+          memcpy(buffer, dma_buf, length);
+        }
     }
 
   putreg32(g_wifi_info.width == 4 ? 1u << 11 : 0, SF57_SD2_DCR);
@@ -901,6 +932,7 @@ stop:
         {
           DMA_PUT_CHAN(device, g_wifi_dma_chan);
           g_wifi_dma_chan = NULL;
+          g_wifi_dma_last_dir = -1;
         }
     }
 
