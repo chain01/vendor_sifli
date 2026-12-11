@@ -28,11 +28,13 @@
 
 extern int aic_net_if_vif_ready(net_if_t net_if);
 
-#define SF57_AIC_TXBUF_CNT 28
+#define SF57_AIC_TXBUF_CNT 48
 #define SF57_AIC_TXBUF_TH  (SF57_AIC_TXBUF_CNT / 2 - 2)
 
-#define SF57_AIC_RX_COUNT 24
+#define SF57_AIC_RX_COUNT 64
 #define SF57_AIC_NETIF_COUNT 4
+
+static unsigned int g_tx_reserved;
 
 struct sf57_aic_if_s
 {
@@ -77,11 +79,36 @@ static int sf57_aic_ifdown(FAR struct netdev_lowerhalf_s *dev)
   return OK;
 }
 
+static void sf57_aic_tx_tag_release(struct net_tx_buf_tag *tag);
+
+static struct net_tx_buf_tag *sf57_aic_tx_tag_alloc(void)
+{
+  struct net_tx_buf_tag *tag = NULL;
+  int ret = aicwf_rtos_semaphore_wait(netif_dev.net_tx_buf_sema, 100);
+  if (ret == 0)
+    {
+      aicwf_rtos_mutex_lock(netif_dev.net_tx_buf_mutex, -1);
+      tag = (struct net_tx_buf_tag *)aic_co_list_pop_front(
+                                     &netif_dev.net_tx_buf_free_list);
+      if (tag != NULL)
+        {
+          netif_dev.net_tx_buf_cnt--;
+        }
+
+      aicwf_rtos_mutex_unlock(netif_dev.net_tx_buf_mutex);
+    }
+
+  return tag;
+}
+
 static int sf57_aic_transmit(FAR struct netdev_lowerhalf_s *dev,
                              FAR netpkt_t *pkt)
 {
   unsigned int length = netpkt_getdatalen(dev, pkt);
-  uint8_t *frame;
+  net_if_t handle = aicwf_net_if_get(0);
+  struct net_tx_buf_tag *tag;
+  net_buf_tx_t *sent_pkt;
+  unsigned int reserved;
   int ret;
 
   if (length < ETH_HDRLEN || length > CONFIG_NET_ETH_PKTSIZE)
@@ -89,36 +116,48 @@ static int sf57_aic_transmit(FAR struct netdev_lowerhalf_s *dev,
       return -EMSGSIZE;
     }
 
-  frame = kmm_malloc(length);
-  if (frame == NULL)
+  if (!netif_dev.net_inited || !aic_net_if_vif_ready(handle))
     {
+      return -EAGAIN;
+    }
+
+  tag = sf57_aic_tx_tag_alloc();
+  if (tag == NULL)
+    {
+      return -EAGAIN;
+    }
+
+  reserved = g_tx_reserved ? g_tx_reserved : aic_offsetof();
+  if (tag->buf == NULL)
+    {
+      sf57_aic_tx_tag_release(tag);
       return -ENOMEM;
     }
 
-  /* netpkt_copyout() returns the number of bytes copied on success (>= 0),
-   * not 0: treat only negative values as errors.
+  /* Copy netpkt directly into the pre-allocated pooled TX buffer (single copy,
+   * zero per-packet malloc/free).
    */
 
-  ret = netpkt_copyout(dev, frame, pkt, length, 0);
-  if (ret >= 0)
+  ret = netpkt_copyout(dev, tag->buf + reserved, pkt, length, 0);
+  if (ret < 0)
     {
-      ret = aicwf_tx_eth_data_process_if((net_if_t)&g_aic_if[0], frame,
-                                         length, NULL);
+      sf57_aic_tx_tag_release(tag);
+      return ret;
     }
 
-  kmm_free(frame);
+  tag->pmsg = NULL;
+  sent_pkt = &tag->pkt_hdr;
+  sent_pkt->data_ptr = tag->buf + reserved;
+  sent_pkt->frag_next = NULL;
+  sent_pkt->data_len = length;
+  sent_pkt->net_id = 0;
+  sent_pkt->pkt_type = TCPIP_PKTTYPE_ETHER;
 
-  /* transmit() takes ownership of pkt: free it and report completion so the
-   * upper half replenishes its TX quota.
-   */
+  aic_tx_start(handle, sent_pkt, NULL, NULL);
 
-  if (ret == 0)
-    {
-      netpkt_free(dev, pkt, NETPKT_TX);
-      netdev_lower_txdone(dev);
-    }
-
-  return ret;
+  netpkt_free(dev, pkt, NETPKT_TX);
+  netdev_lower_txdone(dev);
+  return 0;
 }
 
 static FAR netpkt_t *sf57_aic_receive(FAR struct netdev_lowerhalf_s *dev)
@@ -170,8 +209,8 @@ int sf57_aic_net_register(void)
   spin_lock_init(&g_aic_net.rx_lock);
   lower->ops = &g_aic_net_ops;
   lower->rxtype = NETDEV_RX_DIRECT;
-  lower->priority = 100;
-  atomic_set(&lower->quota[NETPKT_TX], 8);
+  lower->priority = 120;
+  atomic_set(&lower->quota[NETPKT_TX], 32);
   atomic_set(&lower->quota[NETPKT_RX], SF57_AIC_RX_COUNT);
   lower->netdev.d_lltype = NET_LL_ETHERNET;
 
@@ -387,8 +426,11 @@ int aicwf_net_init(void)
       return -ENOMEM;
     }
 
-  /* Pre-allocate the TX buffer tag pool (vendor model). */
+  /* Pre-allocate the TX buffer tag pool with persistent packet buffers so
+   * hot-path TX avoids per-packet heap allocation and double copies.
+   */
 
+  g_tx_reserved = aic_offsetof();
   for (unsigned int i = 0; i < SF57_AIC_TXBUF_CNT; i++)
     {
       struct net_tx_buf_tag *tag = aicwf_rtos_malloc(sizeof(*tag));
@@ -399,6 +441,13 @@ int aicwf_net_init(void)
         }
 
       memset(tag, 0, sizeof(*tag));
+      tag->buf = aicwf_rtos_malloc(g_tx_reserved + CONFIG_NET_ETH_PKTSIZE);
+      if (tag->buf == NULL)
+        {
+          aicwf_rtos_free(tag);
+          break;
+        }
+
       aic_co_list_push_back(&netif_dev.net_tx_buf_free_list, &tag->hdr);
       netif_dev.net_tx_buf_cnt++;
       aicwf_rtos_semaphore_signal(netif_dev.net_tx_buf_sema, false);
@@ -419,6 +468,11 @@ void aicwf_net_deinit(void)
       if (tag == NULL)
         {
           break;
+        }
+
+      if (tag->buf != NULL)
+        {
+          aicwf_rtos_free(tag->buf);
         }
 
       aicwf_rtos_free(tag);
@@ -536,11 +590,7 @@ void aicwf_net_buf_tx_free(net_buf_tx_t *buffer)
 
       if (tag->pmsg != NULL)
         {
-          if (tag->pmsg == tag->buf)
-            {
-              aicwf_rtos_free(tag->pmsg);
-            }
-          else
+          if (tag->pmsg != tag->buf)
             {
               aicwf_platform_net_buf_tx_free(tag->pmsg);
             }
@@ -548,19 +598,9 @@ void aicwf_net_buf_tx_free(net_buf_tx_t *buffer)
           tag->pmsg = NULL;
         }
 
-      tag->buf = NULL;
+      /* Retain pre-allocated tag->buf for zero-malloc reuse. */
+
       sf57_aic_tx_tag_release(tag);
-
-      {
-        static unsigned int freed;
-        freed++;
-        if ((freed % 64) == 0)
-          {
-            syslog(LOG_ERR, "SF57_TXPOOL_DBG freed=%u pool=%u\n",
-                   freed, netif_dev.net_tx_buf_cnt);
-          }
-      }
-
       return;
     }
 
@@ -618,47 +658,24 @@ int aicwf_tx_eth_data_process_if(net_if_t handle, uint8_t *data,
       return -EAGAIN;
     }
 
-  reserved = aic_offsetof();
+  reserved = g_tx_reserved ? g_tx_reserved : aic_offsetof();
+  (void)ret;
 
-  /* Vendor model: take one pooled tag, gated by net_tx_buf_sema. */
-
-  ret = aicwf_rtos_semaphore_wait(netif_dev.net_tx_buf_sema, 100);
-  if (ret == 0)
-    {
-      aicwf_rtos_mutex_lock(netif_dev.net_tx_buf_mutex, -1);
-      tag = (struct net_tx_buf_tag *)aic_co_list_pop_front(
-                                     &netif_dev.net_tx_buf_free_list);
-      if (tag != NULL)
-        {
-          netif_dev.net_tx_buf_cnt--;
-        }
-
-      aicwf_rtos_mutex_unlock(netif_dev.net_tx_buf_mutex);
-    }
-
+  tag = sf57_aic_tx_tag_alloc();
   if (tag == NULL)
     {
-      static unsigned int timeouts;
-
-      timeouts++;
-      if ((timeouts % 16) == 1)
-        {
-          syslog(LOG_ERR, "SF57_TXPOOL_DBG pool empty (wait ret=%d) cnt=%u\n",
-                 ret, netif_dev.net_tx_buf_cnt);
-        }
-
       aicwf_platform_net_buf_tx_free(message);
       return -ENOMEM;
     }
 
-  tag->buf = aicwf_rtos_malloc(reserved + length);
   if (tag->buf == NULL)
     {
       sf57_aic_tx_tag_release(tag);
+      aicwf_platform_net_buf_tx_free(message);
       return -ENOMEM;
     }
 
-  tag->pmsg = tag->buf;               /* frees through aicwf_rtos_free() */
+  tag->pmsg = NULL;
   memcpy(tag->buf + reserved, data, length);
 
   sent_pkt = &tag->pkt_hdr;
@@ -677,9 +694,13 @@ int aicwf_rx_eth_data_process(uint8_t *data, uint16_t length, net_if_t handle,
                               void *lwip_msg, uint8_t is_reorder)
 {
   (void)handle;
-  (void)lwip_msg;
   (void)is_reorder;
   sf57_aicwifi_rx_frame(data, length);
+  if (lwip_msg != NULL)
+    {
+      aicwf_platform_net_buf_rx_free(lwip_msg);
+    }
+
   return 0;
 }
 

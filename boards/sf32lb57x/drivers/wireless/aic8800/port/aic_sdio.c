@@ -36,13 +36,17 @@ uint8_t sdio_unexcept_test = 0;
 int aicwifi_vrf_mode = 0;
 int aicwifi_wpa_log_level = 0;
 
-uint32_t sdio_datrx_priority = 25;
-uint32_t sdio_oobirq_priority = 25;
-uint32_t sdio_pwrclt_priority = 28;
-uint32_t fhost_cntrl_priority = 26;
+/* Consumer (fhost_rx=25 -> NuttX 130) must outrank producer
+ * (sdio_datrx=27 -> NuttX 128) so 24 KB aggregated RX bursts drain and
+ * release sdio_rx_buf slots before the producer fetches the next burst.
+ */
+uint32_t sdio_datrx_priority = 27;
+uint32_t sdio_oobirq_priority = 27;
+uint32_t sdio_pwrclt_priority = 31;
+uint32_t fhost_cntrl_priority = 25;
 uint32_t fhost_wpa_priority = 29;
-uint32_t fhost_tx_priority = 30;
-uint32_t fhost_rx_priority = 26;
+uint32_t fhost_tx_priority = 28;
+uint32_t fhost_rx_priority = 25;
 uint32_t fhost_tcack_priority = 29;
 uint32_t cli_cmd_priority = 39;
 uint32_t rwnx_timer_priority = 26;
@@ -120,16 +124,32 @@ static void aic_dat1_handler(FAR void *arg)
     }
 }
 
+#ifndef CONFIG_SF57_WIFI_SDIO_WIDTH
+#  define CONFIG_SF57_WIFI_SDIO_WIDTH 4
+#endif
+#ifndef CONFIG_SF57_WIFI_SDIO_FREQ
+#  define CONFIG_SF57_WIFI_SDIO_FREQ 48000000
+#endif
+#ifndef CONFIG_SF57_WIFI_SDIO_RX_BUFS
+#  define CONFIG_SF57_WIFI_SDIO_RX_BUFS 64
+#endif
+#ifndef CONFIG_SF57_WIFI_SDIO_TX_AGGR
+#  define CONFIG_SF57_WIFI_SDIO_TX_AGGR 16
+#endif
+
 uint16_t aicwf_get_runtime_chipid(void)
 {
-  aic_sdio_rx_buf_config(&sdio_dev, 8);
-  aic_sdio_tx_aggr_config(&sdio_dev, 2);
+  aic_sdio_rx_buf_config(&sdio_dev, CONFIG_SF57_WIFI_SDIO_RX_BUFS);
+  aic_sdio_tx_aggr_config(&sdio_dev, CONFIG_SF57_WIFI_SDIO_TX_AGGR);
   return PRODUCT_ID_AIC8800D80N;
 }
 
 int aicwf_sdio_drv_register(void)
 {
   struct sf57_wifi_info_s info;
+  unsigned int width = CONFIG_SF57_WIFI_SDIO_WIDTH == 1 ? 1u : 4u;
+  uint32_t freq = (uint32_t)CONFIG_SF57_WIFI_SDIO_FREQ;
+  uint8_t check = 0;
   int ret = sf57_wifi_probe();
   if (ret < 0) return ret;
   ret = sf57_wifi_get_info(&info);
@@ -140,6 +160,41 @@ int aicwf_sdio_drv_register(void)
       return -ENODEV;
     }
 
+  /* Switch from 1-bit 400 kHz enumeration clock to high-speed 4-bit bus
+   * before firmware download and data path startup.
+   */
+
+  ret = sf57_wifi_set_bus(width, freq);
+  if (ret == 0)
+    {
+      /* Sanity-check CMD52 at the new clock; fall back to 24 MHz if >24 MHz
+       * has signal-integrity issues on a given board.
+       */
+
+      ret = sf57_wifi_readb(0, 0x00, &check);
+      if (ret < 0 && freq > 24000000u)
+        {
+          syslog(LOG_WARNING,
+                 "SF57 WiFi: %u-bit %lu Hz read check failed (%d), falling back to 24 MHz\n",
+                 width, (unsigned long)freq, ret);
+          ret = sf57_wifi_set_bus(width, 24000000u);
+          if (ret == 0)
+            {
+              ret = sf57_wifi_readb(0, 0x00, &check);
+            }
+        }
+    }
+
+  if (ret < 0)
+    {
+      syslog(LOG_ERR, "SF57 WiFi: SDIO bus speed switch failed (%d)\n", ret);
+      return ret;
+    }
+
+  sf57_wifi_get_info(&info);
+  syslog(LOG_INFO, "SF57 WiFi: SDIO bus %u-bit @ %lu Hz (rxbufs=%d txaggr=%d)\n",
+         info.width, (unsigned long)info.clock,
+         CONFIG_SF57_WIFI_SDIO_RX_BUFS, CONFIG_SF57_WIFI_SDIO_TX_AGGR);
   return 0;
 }
 
@@ -185,7 +240,7 @@ void aicwf_sdio_release_func2(void)
  * can be issued per call.
  */
 
-#define AIC_SDIO_MAX_BLK 8
+#define AIC_SDIO_MAX_BLK 64
 
 static int aic_sdio_bulk(bool write, void *buffer, unsigned int address,
                          int count)

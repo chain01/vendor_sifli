@@ -11,9 +11,10 @@ config SF57_WIFI
 		Enable SDMMC2 transport, GPDMA transfers, DAT1 interrupt hooks and
 		AW9523B power control for the on-board AIC8800 Wi-Fi module.
 
+if SF57_WIFI
+
 config SF57_WIFI_PROBE
 	bool "Run the Wi-Fi SDIO probe at boot"
-	depends on SF57_WIFI
 	default y
 	---help---
 		Run SDIO enumeration (CMD0/CMD5/CMD3/CMD7/CMD52) during board init
@@ -21,8 +22,50 @@ config SF57_WIFI_PROBE
 
 config SF57_WIFI_AIC
 	bool "AIC8800 Wi-Fi host driver and NuttX network interface"
-	depends on SF57_WIFI && NET && NET_ETHERNET && NET_IPv4 && NET_UDP && NET_TCP
+	depends on NET && NET_ETHERNET && NET_IPv4 && NET_UDP && NET_TCP
 	default n
 	---help---
 		Enable the AIC8800D40LN/D80N U02C host driver, NuttX OSAL/SDIO/netdev
 		porting layer, and STA control APIs.
+
+if SF57_WIFI_AIC
+
+config SF57_WIFI_SDIO_WIDTH
+	int "SDIO data bus width (1 or 4)"
+	default 4
+	range 1 4
+	---help---
+		SDIO bus width configured after card probe. Use 4 for full speed.
+
+config SF57_WIFI_SDIO_FREQ
+	int "SDIO bus clock frequency (Hz)"
+	default 48000000
+	range 400000 48000000
+	---help---
+		Target SDIO clock frequency after enumeration (e.g., 24000000 or
+		48000000). Automatically falls back to 24 MHz if High-Speed fails.
+
+config SF57_WIFI_SDIO_RX_BUFS
+	int "AIC8800 SDIO RX buffer count"
+	default 64
+	range 16 96
+	---help---
+		Number of SDIO RX buffers allocated by the AIC8800 host driver.
+
+config SF57_WIFI_SDIO_TX_AGGR
+	int "AIC8800 SDIO TX aggregation count"
+	default 16
+	range 2 32
+	---help---
+		Maximum number of TX frames aggregated per SDIO burst transfer.
+
+config SF57_WIFI_LOG_LEVEL
+	int "AIC8800 default driver log level (0=NONE 1=CRT 2=ERR 3=WRN 4=INF 5=VRB)"
+	default 2
+	range 0 5
+	---help---
+		Default severity filter for AIC8800 internal logs. Keep at 2 (ERR) or
+		3 (WRN) for maximum throughput without UART serial stalls.
+
+endif # SF57_WIFI_AIC
+endif # SF57_WIFI

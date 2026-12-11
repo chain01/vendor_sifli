@@ -24,10 +24,16 @@
 #include "wifi_api.h"
 #include "wifi_def.h"
 #include "wifi_if.h"
+#include "netif_port.h"
 #include "wifi_port.h"
 #include "aic_wifi_priv.h"
 
+#ifndef CONFIG_SF57_WIFI_LOG_LEVEL
+#  define CONFIG_SF57_WIFI_LOG_LEVEL 2
+#endif
+
 static bool g_aic_initialized;
+static unsigned int g_aic_log_level = CONFIG_SF57_WIFI_LOG_LEVEL;
 static char g_aic_ssid[IW_ESSID_MAX_SIZE + 1];
 
 extern int aicwf_net_init(void);
@@ -89,14 +95,14 @@ int sf57_aicwifi_initialize(void)
   aic_pwrctl_enable_set(0);
   wifi_driver_init();
 
-  for (unsigned int attempt = 0; attempt < 600; attempt++)
+  for (unsigned int attempt = 0; attempt < 6000; attempt++)
     {
       if (GetWiFiInitStat())
         {
           break;
         }
 
-      nxsig_usleep(100000);
+      nxsig_usleep(10000);
     }
 
   if (!GetWiFiInitStat())
@@ -110,6 +116,8 @@ int sf57_aicwifi_initialize(void)
     {
       return ret;
     }
+
+  aicwf_net_if_update_mac(NULL);
 
   ret = wifi_switch_mode(WIFI_MODE_STA);
   if (ret < 0)
@@ -200,6 +208,58 @@ bool sf57_wifi_sta_connected(void)
   return g_aic_initialized && aic_wifi_get_sta_status() != 0;
 }
 
+int sf57_wifi_get_sta_info(FAR struct sf57_wifi_sta_info_s *info)
+{
+  struct aic_connected_ap_info_t *ap;
+
+  if (info == NULL)
+    {
+      return -EINVAL;
+    }
+
+  memset(info, 0, sizeof(*info));
+  if (!sf57_wifi_sta_connected())
+    {
+      return -ENOTCONN;
+    }
+
+  ap = aic_wifi_get_sta_connected_ap_info();
+  if (ap != NULL)
+    {
+      memcpy(info->ssid, ap->ssid, 32);
+      info->ssid[32] = '\0';
+      memcpy(info->bssid, ap->bssid, 6);
+      info->freq_mhz = ap->freq;
+      info->band = ap->band;
+      info->width = ap->width;
+      info->format = ap->format;
+      info->max_rate_bps = ap->max_rate;
+    }
+
+  if (info->ssid[0] == '\0' && g_aic_ssid[0] != '\0')
+    {
+      strlcpy(info->ssid, g_aic_ssid, sizeof(info->ssid));
+    }
+
+  info->rssi = aic_wifi_ap_rssi_get();
+  return 0;
+}
+
+void sf57_wifi_set_log_level(unsigned int level)
+{
+  if (level > DBG_SEV_IDX_VRB)
+    {
+      level = DBG_SEV_IDX_VRB;
+    }
+
+  g_aic_log_level = level;
+}
+
+unsigned int sf57_wifi_get_log_level(void)
+{
+  return g_aic_log_level;
+}
+
 void aicwf_platform_pwr_wifi_pin_init(void) { }
 void aicwf_platform_pwr_wifi_pin_enable(void) { }
 void aicwf_platform_pwr_wifi_pin_disable(void) { }
@@ -221,7 +281,20 @@ uint32_t aicwf_hal_IsInProduction_Mode(void) { return 0; }
 void aicwf_hal_switchPP(uint8_t level) { (void)level; }
 void aicwf_driver_unexcepted(unsigned int event)
 {
-  syslog(LOG_ERR, "AIC8800 host error event %u\n", event);
+  static unsigned int count;
+
+  count++;
+  if (count <= 4 || (count % 64) == 0)
+    {
+      syslog(LOG_WARNING, "AIC8800 host backpressure/error event %u (cnt=%u)\n",
+             event, count);
+    }
+
+  /* Yield briefly so consumer tasks (fhost_rx / iperf) can drain RX pools
+   * instead of allowing a high-priority producer loop to livelock.
+   */
+
+  nxsig_usleep(2000);
 }
 void aicwf_ATRESP(int handle, int type, int level, char *buffer)
 {
@@ -234,8 +307,7 @@ void aicwf_ATRESP(int handle, int type, int level, char *buffer)
 int platform_test_module_severity(unsigned int module, unsigned int severity)
 {
   (void)module;
-  (void)severity;
-  return 1;
+  return (severity <= g_aic_log_level) ? 1 : 0;
 }
 
 int aicwf_log_printf(const char *format, ...)

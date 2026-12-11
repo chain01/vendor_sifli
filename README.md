@@ -53,6 +53,20 @@ Available configurable subsystems:
 - **Storage and Connectivity**: `SDMMC1` (TF/SD card), `SDMMC2` (SDIO Wi-Fi host transport), `USBDEV` (Mentor MUSB FS).
 - **Timers, Watchdog, RTC and Security**: `RTC` (AON), `LPTIM1` oneshot, `IWDT`, `TRNG`, `AES`.
 
+## Wi-Fi (AIC8800 over SDMMC2)
+
+Built with the `wifi` profile (`4-bit @ 48 MHz` SDIO DMA, 32 KB transfer buffer, pre-allocated zero-malloc TX pool, 1000 Hz tick, TCP SACK/OOO/Window Scale):
+
+```bash
+wifictl scan
+wifictl connect <ssid>
+wifictl status
+wifictl loglevel [0..5]
+wifictl disconnect
+```
+
+Tuning knobs are exposed in `menuconfig` under `SF57_WIFI_AIC` (`SDIO_WIDTH`, `SDIO_FREQ`, `SDIO_RX_BUFS`, `SDIO_TX_AGGR`, `LOG_LEVEL`).
+
 ## Build & Pack
 
 ```bash
