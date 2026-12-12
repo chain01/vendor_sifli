@@ -5,7 +5,11 @@
 #include <nuttx/config.h>
 #include <nuttx/audio/audio.h>
 #include <nuttx/mutex.h>
-#include <arch/board/sf57_epd_layout.h>
+#ifdef CONFIG_SF57_LCD_AUDIO
+#  include <arch/board/sf57_layout.h>
+#else
+#  include <arch/board/sf57_epd_layout.h>
+#endif
 #if defined(CONFIG_SF57_SDCARD) && defined(CONFIG_FS_FAT)
 #  include <arch/board/sf57_tf.h>
 #  define AUDIOCTL_TF 1

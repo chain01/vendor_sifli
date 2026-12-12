@@ -182,6 +182,164 @@ def extension_check(uart, *, lcd):
             command(uart, f"timerctl {test}", f"timerctl {test} PASS ret=0")
 
 
+def quickapp_perf(uart):
+    """Run on the idle counter, immediately after the reboot."""
+    from statistics import median
+
+    output = command(uart, "inputtest perf", "inputtest: PASS perf", timeout=30)
+    start = re.search(r"display: last_ms=(\d+) updates=(\d+) pixels=(\d+)", output)
+    samples = [tuple(map(int, row)) for row in re.findall(
+        r"sample=(\d+) input_ms=(\d+) total_ms=(\d+) updates=(\d+) pixels=(\d+) sram=(\d+)",
+        output)]
+    if not start or [row[0] for row in samples] != list(range(1, 25)):
+        raise SystemExit("FAIL  快应用性能样本不完整")
+    if not all(0 <= row[1] <= row[2] < 350 and row[3] > 0 and row[4] == 390 * 450
+               for row in samples):
+        raise SystemExit("FAIL  计数器未完成预期的整屏刷新")
+    tiles = sum(row[3] for row in samples)
+    direct = sum(row[5] for row in samples)
+    if direct != tiles:
+        raise SystemExit(f"FAIL  计数器整屏刷新只有 {direct}/{tiles} 块从 SRAM 直传")
+    inputs = sorted(row[1] for row in samples)
+    elapsed = sorted(row[2] for row in samples)
+    print(f"\nPASS  首页最后一次传输完成 {start[1]} ms，SRAM 直传 {direct}/{tiles} 块，"
+          f"24 次合成释放到 LVGL 处理的 P95 为 {inputs[22]} ms，"
+          f"释放至 LCD 写完中位数 {median(elapsed):g} ms，"
+          f"P95 {elapsed[22]} ms，最大 {elapsed[-1]} ms")
+
+
+def quickapp_probe_result(uart):
+    """A JS callback writes to RAM-backed KVDB after all assertions pass."""
+    for _ in range(8):
+        response = command(uart, "getprop persist.global.sf57qa")
+        result = re.search(r"^(SAVED|RESTORED|FAIL .+)$", response, re.M)
+        if result:
+            if result[1].startswith("FAIL"):
+                raise SystemExit(result[1])
+            return result[1]
+        time.sleep(0.5)
+    raise SystemExit("FAIL  JS 接口自测超时")
+
+
+def media_check(uart, epd):
+    """Exercise the bundled JS package. Recording and network join are opt-in."""
+    tap = "epdinput" if epd else "inputtest"
+    command(uart, "getprop persist.global.sf57net", r"^PASS LOCAL 200 7B$")
+    command(uart, "getprop persist.global.sf57audio", r"^READY$")
+    command(uart, "wifictl status", r"SDIO bus=4-bit clock=(24000000|48000000) Hz VID=c8a1 ")
+    command(uart, "wifictl scan", r"^Found \d+ access points$", timeout=35)
+    audio_check(uart, os.environ.get("SF57_QA_LOOP") == "1")
+    voice = os.environ.get("SF57_AUDIO_TEST") == "1"
+    if voice or os.environ.get("SF57_QA_TONE") == "1":
+        command(uart, f"{tap} tap 195 90", f"{tap}: PASS tap")
+        time.sleep(1.5)
+        command(uart, "getprop persist.global.sf57audio", r"^PASS TONE$")
+    if voice:
+        first = command(uart, f"{tap} tap 195 225", f"{tap}: PASS tap")
+        time.sleep(5.5)
+        last = command(uart, "getprop persist.global.sf57audio", r"^PASS 2000ms$")
+        if not re.search(r"record frames=32000 mic_peak=[1-9]\d* result=0", first + last) or \
+                "play frames=32000 mic_peak=0 result=0" not in first + last:
+            raise SystemExit("FAIL  录音、播放帧数或麦克风峰值异常")
+        for folder, entry in (("/data/quickapp/cache/com.example.sf57.media", "record.wav"),
+                              ("/data/.sf57-qa-tmp", "com.example.sf57.media"),
+                              ("/data/.sf57-qa-bak", "com.example.sf57.media")):
+            listing = command(uart, "ls " + folder, re.escape(folder) + ":")
+            if re.search(r"^\s+" + re.escape(entry) + r"$", listing, re.M):
+                raise SystemExit("FAIL  自测录音未清理")
+        print("PASS  JS 录音及回放各 32,000 帧，测试文件已删除")
+    ssid = os.environ.get("SF57_QA_WIFI_SSID")
+    if ssid:
+        from quickapp_net import wifi_check
+        wifi_check(uart, ssid, command, tap)
+
+
+def quickapp_check(uart, image, epd=False):
+    match = re.search(rb'vapp "hap://app/([\w.]+)" &', image)
+    if not match:
+        raise SystemExit("FAIL  镜像中缺少 QuickApp 启动命令")
+    package = match[1].decode("ascii")
+
+    if epd:
+        time.sleep(2)
+        identify(uart, image, "sf32lb57-epd-gyd7n6")
+        command(uart, "ps", rf"vapp hap://app/{re.escape(package)}\s*$")
+        command(uart, "mount", "/data type littlefs", "/etc type romfs")
+        command(uart, "epdctl probe", "E0470A03 684x1216 /dev/fb0 Y8 mono VCOM=-1500mV ",
+                r"pmic=0x[0-9a-f][56] ", r"errors=0 last=0$")
+        command(uart, "epdinput status", r"touch: online=1 id=0x54 irq=1 .*dropped=0$")
+        if os.environ.get("SF57_EPD_REFRESH") == "1":
+            command(uart, "epdinput refresh", "epdinput: PASS refresh", timeout=30)
+            command(uart, "epdctl status", "known=1", "errors=0 last=0")
+        if package == "com.example.sf57.media":
+            media_check(uart, True)
+        command(uart, "free")
+        print(f"\nPASS  SF32LB57 EPD QuickApp {package}")
+        return
+
+    def restart():
+        command(uart, "reboot", "openvela SF57 stage2 / NOR XIP",
+                r"PSRAM .*status 0", "CO5300: RDDID=331100")
+        time.sleep(1)
+        identify(uart, image)
+
+    identify(uart, image)
+    if package == "com.example.sf57.check":
+        # Opening a serial adapter can cause an extra reset. Never reset
+        # while the package is still writing its own database.
+        if quickapp_probe_result(uart) == "RESTORED":
+            restart()
+            if quickapp_probe_result(uart) != "SAVED":
+                raise SystemExit("FAIL  自测键写入失败")
+        restart()
+        if quickapp_probe_result(uart) != "RESTORED":
+            raise SystemExit("FAIL  重启后未读回并删除自测键")
+    else:
+        restart()
+    tasks = command(uart, "ps", rf"vapp hap://app/{re.escape(package)}\s*$", r"lvgl_lcd\b")
+    if "lvgldemo " in tasks:
+        raise SystemExit("FAIL  同时启动多个 LVGL 应用")
+    command(uart, "mount", "/data type littlefs", "/etc type romfs")
+    command(uart, "getprop ro.product.device.screenshape", r"\brect\b")
+    command(uart, "ls /etc/data/font", "MiSans-Regular.ttf")
+    command(uart, "ls /etc/data/app/" + package, "manifest.json", "app.js")
+    input_status(uart, False)
+
+    def display_state():
+        state = command(uart, "lcdtest status", "390x450", r"power=1 brightness=[1-9]\d*",
+                        "panel RDDID=331100", "recoveries=0 failed=0",
+                        r"signature=[a-f0-9]+ nonzero=[1-9]\d*/90", "lcdtest status PASS")
+        gpu = command(uart, "epictl status", r"EPIC mode=all .*faults=0$",
+                      r"direct=\d+ staged=\d+")
+        jobs = re.search(r"direct=(\d+) staged=(\d+)", gpu)
+        return re.search(r"signature=([a-f0-9]+)", state)[1], int(jobs[1]) + int(jobs[2])
+
+    before, jobs = display_state()
+    if package == "com.example.sf57":
+        if os.environ.get("SF57_QA_PERF") == "1":
+            quickapp_perf(uart)
+            input_status(uart, False)
+            before, jobs = display_state()
+        for count in (1, 2):
+            command(uart, "inputtest tap", "tap: pressed=1 released=1 keys=0",
+                    "inputtest: PASS tap")
+            after, next_jobs = display_state()
+            if before == after or next_jobs <= jobs:
+                raise SystemExit(f"FAIL  第 {count} 次点击后未同时检测到屏幕与 EPIC 更新")
+            before, jobs = after, next_jobs
+        print("\nPASS  QuickApp 计数器连续两次合成点击后均有 EPIC 绘制和面板内容变化")
+    elif package == "com.example.sf57.media":
+        media_check(uart, False)
+        display_state()
+    elif package == "com.example.sf57.check":
+        command(uart, "lcdtest status", "brightness=255", "RDBRIGHT=ff")
+        print("\nPASS  设备信息、地区、亮度设置和恢复、中文文件、包内资源、跨重启键值读写")
+    else:
+        print("\nSKIP  自定义应用仅检查启动与显示，跳过计数器点击")
+    command(uart, "free")
+    print(f"\nPASS  SF32LB57 LCD QuickApp {package}")
+
+
 def phase2_check(uart, image, seconds):
     """No software reset. Only write on an explicit request with J6 unmounted."""
     writing = os.environ.get("SF57_TF_WRITE_TEST", "0")
@@ -345,6 +503,8 @@ def main(binary, profile="epic"):
     with uart:
         if profile == "epd":
             return epd_check(uart, image, seconds)
+        if profile in ("quickapp", "epd-quickapp"):
+            return quickapp_check(uart, image, profile == "epd-quickapp")
         if profile == "phase2":
             return phase2_check(uart, image, seconds)
         identify(uart, image)
@@ -380,6 +540,6 @@ def main(binary, profile="epic"):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) not in (2, 3) or (len(sys.argv) == 3 and sys.argv[2] not in ("epic", "phase2", "epd")):
-        raise SystemExit("用法  PORT=… python3 sf57_test.py hcpu.bin [epic|phase2|epd]")
+    if len(sys.argv) not in (2, 3) or (len(sys.argv) == 3 and sys.argv[2] not in ("epic", "phase2", "quickapp", "epd", "epd-quickapp")):
+        raise SystemExit("用法  PORT=… python3 sf57_test.py hcpu.bin [epic|phase2|quickapp|epd|epd-quickapp]")
     main(*sys.argv[1:])

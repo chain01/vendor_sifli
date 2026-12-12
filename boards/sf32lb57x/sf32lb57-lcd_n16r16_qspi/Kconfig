@@ -56,6 +56,19 @@ config SF57_EPD_AUDIO
 
 if !SF57_BOARD_EPD
 
+config SF57_LCD_AUDIO
+	bool "LCD stereo PDM microphones and mono speaker"
+	depends on AUDIO && AUDIO_FORMAT_PCM && BUILD_FLAT && !DISABLE_MQUEUE
+	depends on !AUDIO_MULTI_SESSION && !AUDIO_EXCLUDE_STOP
+	depends on !AUDIO_EXCLUDE_PAUSE_RESUME && !AUDIO_CUSTOM_DEV_PATH
+	select SF57_I2C1
+	select SF57_AW9523
+	select SF57_GPDMA
+	select AUDIO_DRIVER_SPECIFIC_BUFFERS
+	help
+		PA56 is PDM1 clock and PA55 is data on DevKit-LCD. AW9523B
+		P0.4 powers the microphones and P0.5 enables the amplifier.
+
 config SF57_BOARD_IO
 	bool "Enable default SF32LB57-LCD board I/O bundle (GPIO + I2C1 + SPI2)"
 	select SF57_GPIO if DEV_GPIO

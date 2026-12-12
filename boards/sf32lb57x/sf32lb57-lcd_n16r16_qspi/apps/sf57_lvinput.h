@@ -15,6 +15,9 @@ struct sf57_lvinput_s
   uint32_t pressed;
   uint32_t released;
   uint32_t keys;
+#ifdef CONFIG_QUICKAPP
+  uint32_t release_ms;
+#endif
 };
 
 void sf57_lvinput_status(struct sf57_lvinput_s *out);

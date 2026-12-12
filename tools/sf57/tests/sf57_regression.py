@@ -13,6 +13,7 @@ usb = (chip / 'sf57_usbdev.c').read_text()
 panel_dir = chip.parents[1] / 'boards/sf32lb57x/drivers/display'
 panel = (panel_dir / 'co5300.c').read_text()
 panel_h = (panel_dir / 'co5300.h').read_text()
+lcdc_h = (chip / 'include/lcdc.h').read_text()
 timer = (chip / 'sf57_oneshot.c').read_text()
 timer_h = (src / 'nuttx/include/nuttx/timers/oneshot.h').read_text()
 usb_h = (src / 'nuttx/include/nuttx/usb/usbdev.h').read_text()
@@ -334,8 +335,62 @@ static void panel_cases(void) {
     reset_result=0;
     check("CO5300: two zeros request redraw",panel_health_locked()==1 && resets==2 && g_recoveries==1,1);
 }
+''' + defines(panel, 'XRES', 'YRES') + defines(lcdc_h, 'SF57_LCDC_MAX_STRIDE') + r'''
+#define CONFIG_QUICKAPP 1
+#define CONFIG_SF57_CO5300_SHADOW_FB 1
+typedef uint16_t fb_coord_t;
+struct lcd_dev_s;
+static uint16_t shadow[XRES * YRES], *g_frame = shadow;
+static _Alignas(4) uint8_t tile[65536];
+#define SF57_SRAM_BASE ((uintptr_t)tile)
+#define SF57_SRAM_SIZE (sizeof(tile) - 8)
+#define nxmutex_lock(m) 0
+#define nxmutex_unlock(m) ((void)0)
+#define window(x0,y0,x1,y1) 0
+#define TICK2MSEC(t) (t)
+#define write_ram_cmd() 1
+static bool g_resync;
+static unsigned g_last_ms, g_updates, g_sram_updates, g_pixels;
+static int blit_result, partial, full;
+static int sf57_lcdc_blit(unsigned cmd, const uint16_t *buf, unsigned w,
+                          unsigned h, unsigned stride) {
+    check("CO5300: direct source is SRAM", (const uint8_t *)buf == tile, 1);
+    return blit_result;
+}
+static int flush(int x0, int y0, int x1, int y1) {
+    if (!x0 && !y0 && x1 == XRES - 1 && y1 == YRES - 1) ++full;
+    else ++partial;
+    return 0;
+}
+''' + bodies(panel, 'putarea') + r'''
+static void tile_cases(void) {
+    ticks = 1234;
+    memset(tile, 0x5a, sizeof(tile));
+    check("CO5300: contiguous tile maintains shadow and timestamps",
+        !putarea(NULL, 2, 3, 0, XRES - 1, tile, XRES * 2) &&
+        !memcmp(shadow + 2 * XRES, tile, 4 * XRES) && !shadow[4 * XRES] &&
+        g_sram_updates == 1 && g_updates == 1 && g_pixels == 2 * XRES &&
+        g_last_ms == 1234, 1);
+    tile[32768] = 0x31;
+    check("CO5300: unsupported stride uses shadow",
+        !putarea(NULL, 0, 1, 0, 1, tile, 32768) && partial == 1 &&
+        !memcmp(shadow + XRES, tile + 32768, 4), 1);
+    check("CO5300: DMA span crosses SRAM boundary",
+        !putarea(NULL, 0, 1, 0, 1, tile + SF57_SRAM_SIZE - 4, 4) &&
+        partial == 2, 1);
+    check("CO5300: odd edge falls back to shadow",
+        !putarea(NULL, 0, 1, 1, 2, tile, 4) && partial == 3, 1);
+    blit_result = -EIO;
+    check("CO5300: failed transfer schedules recovery",
+        putarea(NULL, 0, 1, 0, 1, tile, 4) == -EIO && g_resync &&
+        g_updates == 4 && g_sram_updates == 1, 1);
+    check("CO5300: resync uses complete shadow",
+        !putarea(NULL, 0, 1, 0, 1, tile, 4) && !g_resync &&
+        full == 1 && g_sram_updates == 1, 1);
+}
 int main(void){
     usb_cases(); timer_cases(); rtc_cases(); epic_cases(); checksum_cases(); aic_cases(); mac_cases(); panel_cases();
+    tile_cases();
     printf("Failed expectations: %d (several checks may share one root cause)\n",failures);
     return failures!=0;
 }

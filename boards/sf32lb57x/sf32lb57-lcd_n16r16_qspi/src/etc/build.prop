@@ -1,0 +1,9 @@
+ro.product.device.screenshape=rect
+ro.product.device.devicetype=watch
+ro.product.model=@qa_model@
+ro.product.brand=SiFli
+ro.system.language=zh
+ro.system.region=CN
+ro.product.manufacturer=SiFli
+ro.product.marketname=@qa_model@
+persist.locale=zh_CN

@@ -1,0 +1,225 @@
+diff --git a/modules/brightness_impl.cpp b/modules/brightness_impl.cpp
+index b7db8b3..30f78cd 100644
+--- a/modules/brightness_impl.cpp
++++ b/modules/brightness_impl.cpp
+@@ -1,10 +1,10 @@
+ #include "brightness.h"
+ #include <cstddef>
++
++#ifdef CONFIG_SYSTEM_BRIGHTNESS_SERVICE
+ #include <unordered_set>
+ #include <utils/Log.h>
+ #include <utils/String8.h>
+-
+-#ifdef CONFIG_SYSTEM_BRIGHTNESS_SERVICE
+ #include <BrightnessService.h>
+ #include <binder/IServiceManager.h>
+ #include <binder/ProcessState.h>
+@@ -30,7 +30,7 @@ static void do_callback(FeatureInstanceHandle feature, int value, int code,
+     FtCallbackId succ, FtCallbackId fail,
+     FtCallbackId comp)
+ {
+-    if (code >= 0) {
++    if (code == 0) {
+         system_brightness_GetValueModeSuccCBParam param;
+         param.value = value;
+         param.mode = value;
+@@ -138,12 +138,13 @@ static void brightness_cb(int status, int val, void* data)
+ {
+     Brightness* th = static_cast<Brightness*>(data);
+
++    // The callback may synchronously detach or issue another request.
++    list_delete(&th->node);
+     if (th->is_close == true) {
+         FEATURE_LOG_INFO("[brightness] is_close");
+         if (th->param) {
+             FeatureFreeValue(th->param);
+         }
+-        list_delete(&th->node);
+         free(th);
+         return;
+     }
+@@ -152,33 +153,35 @@ static void brightness_cb(int status, int val, void* data)
+     }
+
+     FEATURE_LOG_INFO("[brightness] brightness_cb status: %d, val:%d", status, val);
++    int code = status == 0 ? 0 : FT_ERR_IOERROR;
++    if (status == UV_EINVAL) code = FT_ERR_ARGS;
++    if (status == UV_ENOTSUP) code = FT_ERR_NOT_SUPPORTED;
+     switch (th->type) {
+     case BRIGHTNESS_GETVALUE: {
+         system_brightness_GetValueParam* pGetValueParam = (system_brightness_GetValueParam*)th->param;
+-        do_callback(th->handle, val, status == 0, pGetValueParam->success, pGetValueParam->fail, pGetValueParam->complete);
++        do_callback(th->handle, val, code, pGetValueParam->success, pGetValueParam->fail, pGetValueParam->complete);
+     } break;
+     case BRIGHTNESS_SETVALUE: {
+         system_brightness_SetValueParam* pSetValueParam = (system_brightness_SetValueParam*)th->param;
+-        do_callback(th->handle, status == 0 ? 0 : -1, status == 0, pSetValueParam->success, pSetValueParam->fail, pSetValueParam->complete);
++        do_callback(th->handle, 0, code, pSetValueParam->success, pSetValueParam->fail, pSetValueParam->complete);
+     } break;
+     case BRIGHTNESS_GETMODE: {
+         system_brightness_GetModeParam* pGetModeParam = (system_brightness_GetModeParam*)th->param;
+-        do_callback(th->handle, val, status == 0, pGetModeParam->success, pGetModeParam->fail, pGetModeParam->complete);
++        do_callback(th->handle, val, code, pGetModeParam->success, pGetModeParam->fail, pGetModeParam->complete);
+     } break;
+     case BRIGHTNESS_SETMODE: {
+         system_brightness_SetModeParam* pSetModeParam = (system_brightness_SetModeParam*)th->param;
+-        do_callback(th->handle, status == 0 ? 0 : -1, status == 0, pSetModeParam->success, pSetModeParam->fail, pSetModeParam->complete);
++        do_callback(th->handle, 0, code, pSetModeParam->success, pSetModeParam->fail, pSetModeParam->complete);
+     } break;
+     case BRIGHTNESS_KEEPON: {
+         system_brightness_SetKeepScreenOnParam* pKeepOnParam = (system_brightness_SetKeepScreenOnParam*)th->param;
+-        do_callback(th->handle, status == 0 ? 0 : -1, status == 0, pKeepOnParam->success, pKeepOnParam->fail, pKeepOnParam->complete);
++        do_callback(th->handle, 0, code, pKeepOnParam->success, pKeepOnParam->fail, pKeepOnParam->complete);
+     } break;
+     }
+
+     if (th->param) {
+         FeatureFreeValue(th->param);
+     }
+-    list_delete(&th->node);
+     free(th);
+ }
+
+@@ -272,10 +275,10 @@ void detach(FeatureInstanceHandle handle)
+             }
+             free(node);
+         }
++        FeatureSetObjectData(handle, nullptr);
+         if (th->brightness) {
+             if (uv_brightness_recovery(th->brightness, NULL, th) != 0) {
+                 FEATURE_LOG_ERROR("[brightness] exception %d", __LINE__);
+-                return;
+             }
+             uv_brightness_close(th->brightness);
+             th->brightness = NULL;
+@@ -313,7 +316,7 @@ void system_brightness_wrap_getValue(FeatureInstanceHandle feature,
+ #else
+     __GET_BRIGHTNESS__(feature);
+     if (!th) {
+-        FEATURE_LOG_ERROR("get th failed !");
++        do_callback(feature, 0, FT_ERR_GENERAL, param->success, param->fail, param->complete);
+         return;
+     }
+
+@@ -322,12 +325,7 @@ void system_brightness_wrap_getValue(FeatureInstanceHandle feature,
+     FEATURE_LOG_INFO("[brightness] __brightness_getval");
+     int status = uv_brightness_getval(th->brightness, brightness_cb, th);
+     if (status != 0) {
+-        do_callback(feature, status, FT_ERR_GENERAL, param->success, param->fail, param->complete);
+-        FeatureFreeValue(th->param);
+-        list_delete(&th->node);
+-        free(th);
+-        FEATURE_LOG_ERROR("[brightness] exception %d", __LINE__);
+-        return;
++        brightness_cb(status, 0, th);
+     }
+
+     return;
+@@ -350,7 +348,7 @@ void system_brightness_wrap_setValue(FeatureInstanceHandle feature,
+ #else
+     __GET_BRIGHTNESS__(feature);
+     if (!th) {
+-        FEATURE_LOG_ERROR("get th failed !");
++        do_callback(feature, 0, FT_ERR_GENERAL, param->success, param->fail, param->complete);
+         return;
+     }
+
+@@ -359,12 +357,7 @@ void system_brightness_wrap_setValue(FeatureInstanceHandle feature,
+     FEATURE_LOG_INFO("[brightness] __brightness_setval :%d", param->value);
+     int status = uv_brightness_setval(th->brightness, param->value, brightness_cb, th);
+     if (status != 0) {
+-        do_callback(feature, status, FT_ERR_GENERAL, param->success, param->fail, param->complete);
+-        FeatureFreeValue(th->param);
+-        list_delete(&th->node);
+-        free(th);
+-        FEATURE_LOG_ERROR("[brightness] exception %d", __LINE__);
+-        return;
++        brightness_cb(status, 0, th);
+     }
+
+     return;
+@@ -384,18 +377,17 @@ void system_brightness_wrap_getMode(FeatureInstanceHandle feature,
+         param->success, param->fail, param->complete);
+ #else
+     __GET_BRIGHTNESS__(feature);
++    if (!th) {
++        do_callback(feature, 0, FT_ERR_GENERAL, param->success, param->fail, param->complete);
++        return;
++    }
+
+     th->type = BRIGHTNESS_GETMODE;
+     th->param = FeatureDupValue(param);
+     FEATURE_LOG_INFO("[brightness] __brightness_getmode");
+     int status = uv_brightness_getmode(th->brightness, brightness_cb, th);
+     if (status != 0) {
+-        do_callback(feature, status, FT_ERR_GENERAL, param->success, param->fail, param->complete);
+-        FeatureFreeValue(th->param);
+-        list_delete(&th->node);
+-        free(th);
+-        FEATURE_LOG_ERROR("[brightness] exception %d", __LINE__);
+-        return;
++        brightness_cb(status, 0, th);
+     }
+
+     return;
+@@ -417,17 +409,16 @@ void system_brightness_wrap_setMode(FeatureInstanceHandle feature,
+     FEATURE_LOG_INFO("brightness target mode is %d", param->mode);
+ #else
+     __GET_BRIGHTNESS__(feature);
++    if (!th) {
++        do_callback(feature, 0, FT_ERR_GENERAL, param->success, param->fail, param->complete);
++        return;
++    }
+     th->type = BRIGHTNESS_SETMODE;
+     th->param = FeatureDupValue(param);
+     FEATURE_LOG_INFO("[brightness] __brightness_setmode: %d", param->mode);
+     int status = uv_brightness_setmode(th->brightness, param->mode, brightness_cb, th);
+     if (status != 0) {
+-        do_callback(feature, status, FT_ERR_GENERAL, param->success, param->fail, param->complete);
+-        FeatureFreeValue(th->param);
+-        list_delete(&th->node);
+-        free(th);
+-        FEATURE_LOG_ERROR("[brightness] exception %d", __LINE__);
+-        return;
++        brightness_cb(status, 0, th);
+     }
+
+     return;
+@@ -442,25 +433,22 @@ void system_brightness_wrap_setKeepScreenOn(
+     // TODO
+ #else
+     __GET_BRIGHTNESS__(feature);
++    if (!th) {
++        do_callback(feature, 0, FT_ERR_GENERAL, param->success, param->fail, param->complete);
++        return;
++    }
+
+     th->type = BRIGHTNESS_KEEPON;
+     th->param = FeatureDupValue(param);
+-    if (param->keepScreenOn == true) {
+-        if (uv_brightness_turnon(th->brightness, NULL, NULL) != 0) {
+-            FEATURE_LOG_ERROR("brightness uv_brightness_turnon failed");
+-            FeatureFreeValue(th->param);
+-            return;
+-        }
++    int status = 0;
++    if (param->keepScreenOn) {
++        status = uv_brightness_turnon(th->brightness, NULL, NULL);
++    }
++    if (status == 0) {
++        status = uv_brightness_setkeepon(th->brightness, param->keepScreenOn, brightness_cb, th);
+     }
+-
+-    int status = uv_brightness_setkeepon(th->brightness, param->keepScreenOn, brightness_cb, th);
+     if (status != 0) {
+-        FEATURE_LOG_ERROR("brightness uv_brightness_setkeepon failed");
+-        do_callback(feature, status, FT_ERR_GENERAL, param->success, param->fail, param->complete);
+-        FeatureFreeValue(th->param);
+-        return;
++        brightness_cb(status, 0, th);
+     }
+-
+-    return;
+ #endif
+ }

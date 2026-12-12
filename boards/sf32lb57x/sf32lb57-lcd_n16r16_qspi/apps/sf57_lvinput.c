@@ -13,6 +13,38 @@
 #include <lvgl/lvgl.h>
 #include "sf57_lvinput.h"
 
+#ifdef CONFIG_QUICKAPP
+#include <uv.h>
+#include <nuttx/clock.h>
+static atomic_uint g_release_ms;
+
+/* Imported archives use the SF52 NuttX/libuv ABI. Fail early if a
+ * configuration change alters the sizes of shared objects.
+ */
+
+_Static_assert(sizeof(uv_loop_t) == 504 && sizeof(uv_async_t) == 68,
+               "Check QuickApp libuv backend and version");
+_Static_assert(sizeof(pthread_mutex_t) == 28 && sizeof(pthread_cond_t) == 24 &&
+               sizeof(sem_t) == 16 && sizeof(off_t) == 8,
+               "Check QuickApp pthread, semaphore and file ABI");
+
+/* The first registered indev can be the keypad, which has no touch fd.
+ * Use the actual touchscreen in libuv event mode, and leave keypad and
+ * display refresh on LVGL timers. /dev/lcd0 has no framebuffer vsync fd.
+ */
+
+static lv_indev_t *g_touchscreen;
+
+void *__wrap_lv_nuttx_uv_init(lv_nuttx_uv_t *info)
+{
+  if (!info) return NULL;
+  lv_nuttx_uv_t lcd = *info;
+  lcd.indev = g_touchscreen;
+  return lv_nuttx_uv_init_partial(&lcd, LV_NUTTX_UV_INIT_TIMER |
+                                       LV_NUTTX_UV_INIT_INPUT);
+}
+#endif
+
 static lv_indev_t *g_keypad;
 static lv_group_t *g_group;
 static lv_group_t *g_previous;
@@ -38,13 +70,28 @@ void sf57_lvinput_status(struct sf57_lvinput_s *out)
   out->pressed = g_presses;
   out->released = g_releases;
   out->keys = g_events;
+#ifdef CONFIG_QUICKAPP
+  out->release_ms = g_release_ms;
+#endif
 }
 
 static void pointer_event(lv_event_t *e)
 {
   if (lv_event_get_code(e) == LV_EVENT_PRESSED) g_presses++;
-  else if (lv_event_get_code(e) == LV_EVENT_RELEASED) g_releases++;
-  else if (lv_event_get_code(e) == LV_EVENT_DELETE) g_pointer_open = 0;
+  else if (lv_event_get_code(e) == LV_EVENT_RELEASED)
+    {
+#ifdef CONFIG_QUICKAPP
+      g_release_ms = TICK2MSEC(clock_systime_ticks());
+#endif
+      g_releases++;
+    }
+  else if (lv_event_get_code(e) == LV_EVENT_DELETE)
+    {
+      g_pointer_open = 0;
+#ifdef CONFIG_QUICKAPP
+      g_touchscreen = NULL;
+#endif
+    }
 }
 
 static void focus_changed(lv_group_t *group)
@@ -93,12 +140,24 @@ static void keypad_delete(lv_event_t *e)
 void lv_nuttx_init_custom(const lv_nuttx_dsc_t *dsc, lv_nuttx_result_t *result)
 {
   if (!dsc || !dsc->fb_path) return;
+#ifdef CONFIG_QUICKAPP
+  /* vapp supplies LVGL's default /dev/fb0. This board uses LCDIOC_PUTAREA. */
+  lv_display_t *disp = lv_nuttx_lcd_create("/dev/lcd0");
+#else
   lv_display_t *disp = lv_nuttx_lcd_create(dsc->fb_path);
+#endif
   if (!disp) return;
   if (result) result->disp = disp;
+#if defined(CONFIG_QUICKAPP) && defined(CONFIG_FEATURE_SYSTEM_BRIGHTNESS)
+  extern void sf57_brightness_register(void);
+  sf57_brightness_register();
+#endif
 
   lv_indev_t *tp = dsc->input_path ?
                    lv_nuttx_touchscreen_create(dsc->input_path) : NULL;
+#ifdef CONFIG_QUICKAPP
+  g_touchscreen = tp;
+#endif
   if (tp)
     {
       lv_indev_add_event_cb(tp, pointer_event, LV_EVENT_ALL, NULL);

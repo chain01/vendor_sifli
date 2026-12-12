@@ -5,8 +5,8 @@
 ## With the seven SF57 forks
 
 The [local manifest](../manifests/sf32lb57-local-manifest.xml) tracks the seven
-`chain01` feature branches. Their changes are already integrated. Two upstream
-projects are outside that manifest overlay. Run only the relevant commands from
+`chain01` feature branches. Other dependencies need the companion patches
+below. Run only the relevant commands from
 the openvela workspace root on a fresh checkout.
 
 ```sh
@@ -17,6 +17,10 @@ git -C build apply --check "$p" && git -C build apply "$p"
 # For the bluetooth profile. Tested with external d9e64b2e829238914f0d1d249ada2e562af34870.
 p="$PWD/vendor/sifli/patches/external/0001-zblue-psa-and-settings.patch"
 git -C external apply --check "$p" && git -C external apply "$p"
+
+# For quickapp. Checks all patches first and skips already applied ones.
+# On macOS also set up the Python environment in docs/SF57_QUICKAPP.md.
+vendor/sifli/tools/sf57/apply-quickapp-patches.sh
 ```
 
 The second change belongs in the **outer** `external` project. It selects the
@@ -32,6 +36,9 @@ fork parents. Check for upstream changes before applying them elsewhere.
 
 | Patch | Target Repo | Required For | Summary |
 | --- | --- | --- | --- |
+| `apps/0002-darwin-jidl-generator.patch` | `apps/` | `quickapp` on macOS | Use the Python JIDL generator for SF57, tested on `5f6b9a4676` |
+| `feature/0001` through `0004` | `frameworks/runtimes/feature/` | `quickapp` | Writable storage, brightness backend, package paths and JS field names, tested on `233ddc91d0` |
+| `uv/0001-uv-db-commit-status.patch` | `frameworks/system/utils/uv/` | `quickapp` | Propagate database commit errors and keep failed requests out of the pending queue, tested on `e1fcccc814` |
 | `nuttx/0001-nuttx-generic-ldscript-timer-spi-fixes.patch` | `nuttx/` | All profiles (recommended) | `LD_SCRIPT_DEPENDS` / `LINK_DEPENDS` rebuild trigger, `spi_transfer` lock error propagation, `arch_timer` second-rollover atomicity |
 | `lvgl/0001-lvgl-add-draw-epic-and-nuttx-lcd-async-flush.patch` | `apps/graphics/lvgl/lvgl/` | `display`, `epic` | Standard `LV_USE_DRAW_EPIC` Kconfig + `lv_draw_epic_init()` hook, plus `LV_NUTTX_LCD_ASYNC_FLUSH` & `LV_NUTTX_LCD_STATIC_BUFFER_BYTES` double-buffered partial SRAM draw tiles |
 | `bluetooth/0001-zblue-sf57-bt-fixes.patch` | `external/zblue/zblue/` | `bluetooth` | Section/ATT/Classic AVRCP/L2CAP/SDP compatibility fixes |

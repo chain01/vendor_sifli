@@ -1,0 +1,17 @@
+// SPDX-License-Identifier: Apache-2.0
+module system.audio @1.0
+
+callback play_cb()
+callback stop_cb()
+callback ended_cb()
+callback error_cb(string message, int code)
+
+property string src
+property double volume
+property play_cb onplay writeonly
+property stop_cb onstop writeonly
+property ended_cb onended writeonly
+property error_cb onerror writeonly
+
+void play()
+void stop()

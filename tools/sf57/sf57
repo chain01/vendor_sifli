@@ -27,6 +27,10 @@ fi
 export PATH="$src/prebuilts/gcc/$host/arm-none-eabi/bin:$PATH"
 export CCACHE_DIR="${CCACHE_DIR:-$cache/ccache}"
 mkdir -p "$logs" "$cache"
+if [[ ( $profile == quickapp || $profile == epd-quickapp ) && ${1:-} == build && -n ${SF57_QUICKAPP_DIR:-} ]]; then
+    SF57_QUICKAPP_DIR=$(cd "$SF57_QUICKAPP_DIR" && pwd -P)
+    export SF57_QUICKAPP_DIR
+fi
 cd "$src"
 if [[ ! $profile =~ ^[a-z0-9-]+$ || ! -f "$board/configs/$profile/defconfig" ]]; then
     echo "未找到板级配置 $profile" >&2
@@ -38,7 +42,10 @@ images="$out/images"
 verify_images() (
     grep -qx 'CONFIG_ARCH_CHIP_SF32LB57X=y' "$out/.config"
     local opt layout=lcd
-    if [[ $profile == epd ]]; then
+    if [[ $profile == epd-quickapp ]]; then
+        layout=epd
+        grep -qx 'CONFIG_ARCH_BOARD_CUSTOM_NAME="sf32lb57-epd-gyd7n6"' "$out/.config"
+    elif [[ $profile == epd ]]; then
         layout=epd
         grep -qx 'CONFIG_ARCH_BOARD_CUSTOM_NAME="sf32lb57-epd-gyd7n6"' "$out/.config"
         for opt in SF57_BOARD_EPD SF57_EPD_DISPLAY VIDEO_FB FB_UPDATE SF57_EPD_INPUT SF57_WIFI_AIC SF57_SDCARD MMCSD_SDIO FS_FAT USBADB \
@@ -97,6 +104,9 @@ verify_images() (
             grep -q " T $opt$" "$out/System.map" || { echo "$profile missing symbol $opt" >&2; exit 1; }
         done
     fi
+    if [[ $profile == quickapp || $profile == epd-quickapp ]]; then
+        python3 -B "$board/tools/check-quickapp.py" "$out"
+    fi
     local temp name
     temp=$(mktemp -d "$cache/check.XXXXXX")
     trap 'rm -rf -- "$temp"' EXIT
@@ -142,7 +152,7 @@ case "${1:-help}" in
     hostcheck)
         rc=0
         for t in accel acpu bus timer tsen adc rtc_alarm wdt1 regression input epd epd_pack \
-                 tcon audio audioctl dma_cyclic sd sd_dma sd_hs wifi; do
+                 tcon audio audioctl qa_audio dma_cyclic sd sd_dma sd_hs wifi; do
             if python3 -B "$root/tests/sf57_$t.py" >"$logs/host-$t.log" 2>&1; then
                 echo "PASS $t"
             else
@@ -191,11 +201,11 @@ case "${1:-help}" in
             --rounds "${3:-3}" 2>&1 | tee "$logs/$profile-uart.log"
         ;;
     test)
-        [[ $profile == epic || $profile == phase2 || $profile == epd ]] || { echo '自动测试适用于 epic、phase2 或 epd 配置' >&2; exit 2; }
+        [[ $profile == epic || $profile == phase2 || $profile == quickapp || $profile == epd-quickapp || $profile == epd ]] || { echo '自动测试适用于 epic、phase2、quickapp、epd-quickapp 或 epd 配置' >&2; exit 2; }
         verify_images
         python3 -B -u "$root/sf57_test.py" "$images/hcpu.bin" "$profile" 2>&1 | tee "$logs/$profile-test.log"
         ;;
     console) exec python3 -m serial.tools.miniterm "$port" 1000000 --eol CR --rts 0 --dtr 0 ;;
-    *) echo "用法  $0 {build|menuconfig|verify|backup|flash|test|bench|uart|console} [epic|phase2|epd|…]  或  $0 {hostcheck|tools}" >&2
+    *) echo "用法  $0 {build|menuconfig|verify|backup|flash|test|bench|uart|console} [epic|phase2|quickapp|epd|epd-quickapp|…]  或  $0 {hostcheck|tools}" >&2
        [[ ${1:-help} == help || $1 == --help ]] ;;
 esac

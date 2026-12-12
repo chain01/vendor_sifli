@@ -1,0 +1,443 @@
+diff --git a/modules/app_path.cpp b/modules/app_path.cpp
+index 3dcc936..34c82fd 100644
+--- a/modules/app_path.cpp
++++ b/modules/app_path.cpp
+@@ -41,6 +41,130 @@
+
+ #define arrayof(array) sizeof(array) / sizeof(array[0])
+
++#ifdef SF57_APP_FILES
++// The bundle is on ROMFS. Each writable namespace belongs to one package
++// on LittleFS, including tmp. Neither filesystem provides symbolic links.
++#ifdef CONFIG_FEATURE_SYSTEM_STORAGE_PATH
++#define FILE_ROOT CONFIG_FEATURE_SYSTEM_STORAGE_PATH
++#else
++#define FILE_ROOT "/data/quickapp"
++#endif
++static const char* type_list[] = { "cache", "files", "mass", "tmp" };
++
++static const char* internal_type(const char* name, size_t size)
++{
++    for (const char* type : type_list) {
++        if (size == strlen(type) && !strncmp(type, name, size))
++            return type;
++    }
++    return nullptr;
++}
++
++static bool valid_component(const char* name, size_t size)
++{
++    return size && size <= CONFIG_NAME_MAX &&
++        !(size == 1 && name[0] == '.') &&
++        !(size == 2 && !strncmp(name, "..", 2)) &&
++        !memchr(name, '/', size) && !memchr(name, '\\', size);
++}
++
++static bool valid_suffix(const char* name)
++{
++    while (*name) {
++        size_t n = strcspn(name, "/");
++        if (!valid_component(name, n))
++            return false;
++        name += n;
++        if (*name)
++            ++name;
++    }
++    return true;
++}
++
++// Reject truncation, including when a long URI resolves to an existing name.
++static char* checked_path(const char* prefix, const char* name, const char* suffix)
++{
++    char path[PATH_MAX_LENGTH];
++    int n = snprintf(path, sizeof(path), "%s%s%s", prefix, name, suffix);
++    return n >= 0 && (size_t)n < sizeof(path) ? strdup(path) : nullptr;
++}
++
++char* app_absolute_path_generator(const char* pkg, const char* type, const char* filename)
++{
++    if (!pkg || !valid_component(pkg, strlen(pkg)) || !type || !filename)
++        return nullptr;
++    bool bundle = !strcmp(type, "app");
++    if (!bundle && !internal_type(type, strlen(type)))
++        return nullptr;
++    if (bundle && *filename == '/')
++        ++filename;
++    if (!valid_suffix(filename))
++        return nullptr;
++    char base[PATH_MAX_LENGTH];
++    int n = snprintf(base, sizeof(base), "%s/%s/%s",
++        bundle ? ABS_PATH_PREFIX : FILE_ROOT, type, pkg);
++    if (n < 0 || (size_t)n >= sizeof(base))
++        return nullptr;
++    char* path = checked_path(base, *filename ? "/" : "", filename);
++    if (path) {
++        // Keep appended child names canonical when a directory URI ends in '/'.
++        size_t last = strlen(path) - 1;
++        if (path[last] == '/')
++            path[last] = '\0';
++    }
++    return path;
++}
++
++char* app_relative_to_absolute_path(const char* pkg, const char* uri)
++{
++    if (!uri || strncmp(uri, APP_PATH_PREFIX, sizeof(APP_PATH_PREFIX) - 1))
++        return nullptr;
++    const char* name = uri + sizeof(APP_PATH_PREFIX) - 1;
++    size_t n = strcspn(name, "/");
++    const char* type = internal_type(name, n);
++    return app_absolute_path_generator(pkg, type, name + n + (name[n] == '/'));
++}
++
++char* app_file_path(const char* pkg, const char* uri, bool read_only)
++{
++    if (!uri)
++        return nullptr;
++    if (read_only && *uri == '/')
++        return app_absolute_path_generator(pkg, "app", uri);
++    // Do not allow removal or renaming of a namespace root.
++    if (!read_only && !strncmp(uri, APP_PATH_PREFIX, sizeof(APP_PATH_PREFIX) - 1)) {
++        const char* slash = strchr(uri + sizeof(APP_PATH_PREFIX) - 1, '/');
++        if (!slash || !slash[1])
++            return nullptr;
++    }
++    return app_relative_to_absolute_path(pkg, uri);
++}
++
++char* app_absolute_to_relative_path(const char* pkg, const char* path)
++{
++    if (!pkg || !valid_component(pkg, strlen(pkg)) || !path)
++        return nullptr;
++    bool bundle = !strncmp(path, ABS_PATH_PREFIX "/app/", sizeof(ABS_PATH_PREFIX "/app/") - 1);
++    const char* root = bundle ? ABS_PATH_PREFIX "/" : FILE_ROOT "/";
++    if (strncmp(path, root, strlen(root)))
++        return nullptr;
++    const char* name = path + strlen(root);
++    size_t n = strcspn(name, "/");
++    const char* type = bundle ? "app" : internal_type(name, n);
++    if (!type || !name[n])
++        return nullptr;
++    const char* owner = name + n + 1;
++    n = strlen(pkg);
++    if (strncmp(owner, pkg, n) || (owner[n] && owner[n] != '/'))
++        return nullptr;
++    const char* suffix = owner + n + (owner[n] == '/');
++    if (!valid_suffix(suffix))
++        return nullptr;
++    char prefix[32];
++    snprintf(prefix, sizeof(prefix), APP_PATH_PREFIX "%s/", type);
++    return checked_path(bundle ? "/" : prefix, "", suffix);
++}
++#else
+ static const char* type_list[] = { "cache", "file", "mass", "tmp" };
+
+ /*app相对路径转换为绝对路径*/
+@@ -146,6 +270,7 @@ fail:
+     free(abs_path);
+     return NULL;
+ }
++#endif
+
+ /*根据文件名，生成相对路径*/
+ char* app_relative_path_generator(const char* pkg, const char* type, const char* filename)
+@@ -157,6 +282,7 @@ char* app_relative_path_generator(const char* pkg, const char* type, const char*
+     return relative_path;
+ }
+
++#ifndef SF57_APP_FILES
+ char* app_absolute_path_generator(const char* pkg, const char* type, const char* filename)
+ {
+     char *absolute_path = NULL, *offset;
+@@ -171,6 +297,7 @@ char* app_absolute_path_generator(const char* pkg, const char* type, const char*
+
+     return absolute_path;
+ }
++#endif
+
+ int app_check_path(const char* path)
+ {
+diff --git a/modules/app_path.h b/modules/app_path.h
+index 6f641e6..72d1b50 100644
+--- a/modules/app_path.h
++++ b/modules/app_path.h
+@@ -29,6 +29,11 @@
+ #define CONFIG_PATH_MAX PATH_MAX
+ #endif
+
++#if defined(CONFIG_ARCH_CHIP_SF32LB57X) && defined(CONFIG_QUICKAPP) && defined(CONFIG_FEATURE_SYSTEM_FILE)
++#define SF57_APP_FILES
++char* app_file_path(const char* pkg, const char* uri, bool read_only);
++#endif
++
+ int app_check_path(const char* path);
+ char* app_relative_to_absolute_path(const char* pkg, const char* relative_path);
+ char* app_relative_path_generator(const char* pkg, const char* type, const char* filename);
+diff --git a/modules/file_impl.cpp b/modules/file_impl.cpp
+index aa7d9be..79e346e 100644
+--- a/modules/file_impl.cpp
++++ b/modules/file_impl.cpp
+@@ -76,7 +76,11 @@ void system_file_onCreate(FeatureRuntimeContext ctx, FeatureProtoHandle handle)
+         fc->pkg_name = FeatureGetPackageName(handle);
+         if (!fc->pkg_name || strlen(fc->pkg_name) == 0) {
+             FILE_ERROR("package name is null");
++#ifdef SF57_APP_FILES
++            fc->pkg_name = ""; // Invalid package. All path conversions will fail.
++#else
+             fc->pkg_name = "file_test";
++#endif
+         }
+         FILE_DEBUG("pkg name = %s", fc->pkg_name);
+         FeatureSetProtoData(handle, fc);
+@@ -171,6 +175,10 @@ static void __uv_fs_req_cb(uv_fs_t* req)
+         case UV_FS_RENAME: {
+             FileContext* fc = getFileContext(fr->handle);
+             const char* new_path = app_absolute_to_relative_path(fc->pkg_name, req->new_path);
++#ifdef SF57_APP_FILES
++            if (!new_path)
++                return __invoke_fs_cb(fr, FT_ERR_ARGS, "invalid destination path", NULL);
++#endif
+             char* uri_path = (char*)FeatureMalloc(strlen(new_path) + 1, FT_CHAR);
+             sprintf(uri_path, "%s", new_path);
+             if (new_path != NULL)
+@@ -213,15 +221,31 @@ void file_copy_or_move(FeatureInstanceHandle feature, system_file_move_param_t*
+         return __invoke_fs_cb(fr, FT_ERR_ARGS, "invalid file path", NULL);
+     }
+
++#ifdef SF57_APP_FILES
++    path = app_file_path(fc->pkg_name, param->srcUri, !move);
++    new_path = app_file_path(fc->pkg_name, param->dstUri, false);
++#else
+     path = app_relative_to_absolute_path(fc->pkg_name, param->srcUri);
+     new_path = app_relative_to_absolute_path(fc->pkg_name, param->dstUri);
++#endif
+
+     if (path == NULL || new_path == NULL) {
++#ifdef SF57_APP_FILES
++        free(path);
++        free(new_path);
++#endif
+         return __invoke_fs_cb(fr, FT_ERR_ARGS, "invalid file path", NULL);
+     }
+     FILE_DEBUG("path = %s, new_path = %s", path, new_path);
+     fr->req.data = fr;
+     result = move ? uv_fs_rename(fc->loop, &fr->req, path, new_path, __uv_fs_req_cb) : uv_fs_copyfile(fc->loop, &fr->req, path, new_path, 0, __uv_fs_req_cb);
++#ifdef SF57_APP_FILES
++    // libuv copies both paths for asynchronous requests.
++    free(path);
++    free(new_path);
++    if (result != 0)
++        return __invoke_fs_cb(fr, __error_code_map(result), uv_strerror(result), NULL);
++#endif
+     if (result != 0) {
+         FILE_ERROR("wrong result = %d", result);
+     }
+@@ -261,7 +285,11 @@ void file_access_or_delete(FeatureInstanceHandle feature, system_file_access_par
+         return __invoke_fs_cb(fr, FT_ERR_ARGS, "invalid file path", NULL);
+     }
+
++#ifdef SF57_APP_FILES
++    path = app_file_path(fc->pkg_name, param->uri, access);
++#else
+     path = app_relative_to_absolute_path(fc->pkg_name, param->uri);
++#endif
+     if (!path) {
+         return __invoke_fs_cb(fr, FT_ERR_ARGS, "invalid file path", NULL);
+     }
+@@ -269,6 +297,12 @@ void file_access_or_delete(FeatureInstanceHandle feature, system_file_access_par
+
+     fr->req.data = fr;
+     result = access ? uv_fs_access(fc->loop, &fr->req, path, F_OK, __uv_fs_req_cb) : uv_fs_unlink(fc->loop, &fr->req, path, __uv_fs_req_cb);
++#ifdef SF57_APP_FILES
++    if (result != 0) {
++        free(path);
++        return __invoke_fs_cb(fr, __error_code_map(result), uv_strerror(result), NULL);
++    }
++#endif
+     if (result != 0) {
+         FILE_ERROR("wrong result = %d", result);
+     }
+@@ -397,6 +431,27 @@ void __invoke_fr_cb(FileReq* fr, int status, const char* err_msg, void* succ_par
+  */
+ static void __create_dir(char* path, FileReq* fr)
+ {
++#ifdef SF57_APP_FILES
++    // Walk the validated path in place. Recursive mkdir must fit the libuv
++    // worker stack even when the URI contains many short components.
++    char* p = fr->flags == 1 ? path + 1 : path + strlen(path);
++    for (;;) {
++        p += strcspn(p, "/");
++        char ch = *p;
++        *p = '\0';
++        struct stat st;
++        if (stat(path, &st) == 0) {
++            if (!S_ISDIR(st.st_mode))
++                fr->r = -ENOTDIR;
++        } else if (errno != ENOENT || (mkdir(path, 0700) != 0 && errno != EEXIST)) {
++            fr->r = -errno;
++        }
++        *p = ch;
++        if (!ch || fr->r < 0)
++            break;
++        ++p;
++    }
++#else
+     FILE_DEBUG("__create_dir, path = %s", path);
+     char data[CONFIG_PATH_MAX];
+     char* ret;
+@@ -423,10 +478,24 @@ static void __create_dir(char* path, FileReq* fr)
+         fr->r = -errno;
+     }
+     return;
++#endif
+ }
+
+ static void __directory_init(const char* pkg)
+ {
++#ifdef SF57_APP_FILES
++    for (const char* type : { "cache", "files", "mass", "tmp" }) {
++        char* path = app_absolute_path_generator(pkg, type, "");
++        if (!path)
++            return;
++        FileReq fr = {};
++        fr.flags = 1;
++        __create_dir(path, &fr);
++        free(path);
++        if (fr.r < 0)
++            FILE_ERROR("cannot initialize %s: %d", type, fr.r);
++    }
++#else
+     FileReq fr;
+     const char* type_list[] = { "cache", "files", "mass", "tmp", "system" };
+     for (unsigned long i = 0; i < arrayof(type_list); i++) {
+@@ -442,6 +511,7 @@ static void __directory_init(const char* pkg)
+         __create_dir(path, &fr);
+         free(path);
+     }
++#endif
+ }
+
+ /**
+@@ -456,14 +526,27 @@ static void __remove_dir(char* dirname, FileReq* fr)
+     dir = opendir(dirname);
+     if (dir == NULL) {
+         fr->r = -errno;
++#ifdef SF57_APP_FILES
++        FILE_ERROR("file opendir failed, path:%s\n", dirname);
++#else
+         FILE_ERROR("file opendir failed, path:%s\n", path);
++#endif
+         return;
+     }
+
+     if (fr->flags == 1) { // recursive == true
+         while ((entry = readdir(dir)) != NULL) {
+             if (strcmp(entry->d_name, ".") && strcmp(entry->d_name, "..")) {
++#ifdef SF57_APP_FILES
++                int len = snprintf(path, sizeof(path), "%s/%s", dirname, entry->d_name);
++                if (len < 0 || (size_t)len >= sizeof(path)) {
++                    closedir(dir);
++                    fr->r = -ENAMETOOLONG;
++                    return;
++                }
++#else
+                 snprintf(path, sizeof(path), "%s/%s", dirname, entry->d_name);
++#endif
+                 if (entry->d_type == DT_DIR && fr->flags == 1) {
+                     __remove_dir(path, fr);
+                 } else {
+@@ -496,12 +579,17 @@ static void __load_file_work_cb(uv_work_t* wk)
+     if ((int)fr->len == INT32_MIN) {
+         struct stat statbuf;
+         r = stat(fr->filename, &statbuf);
++#ifndef SF57_APP_FILES
+         fr->len = statbuf.st_size;
++#endif
+         if (r < 0) {
+             FILE_ERROR("file stat: file: %s, %s", fr->filename, strerror(errno));
+             fr->r = -errno;
+             return;
+         }
++#ifdef SF57_APP_FILES
++        fr->len = statbuf.st_size;
++#endif
+     }
+
+     FILE_DEBUG("file open file: %s, %d, %d", fr->filename, fr->flags, fr->offset);
+@@ -513,6 +601,22 @@ static void __load_file_work_cb(uv_work_t* wk)
+
+     fd = open(fr->filename, fr->flags, 0777);
+     if (fd < 0) {
++#ifdef SF57_APP_FILES
++        // Failed reads must not attempt to create directories on ROMFS.
++        if (oflags == O_RDONLY || errno != ENOENT) {
++            fr->r = -errno;
++            return;
++        }
++        char* slash = strrchr(fr->filename, '/');
++        *slash = '\0';
++        fr->flags = 1;
++        fr->r = 0;
++        __create_dir(fr->filename, fr);
++        *slash = '/';
++        fr->flags = oflags;
++        if (fr->r < 0)
++            return;
++#else
+         char path[PATH_MAX], *path_end;
+         fr->flags = 1;
+         strncpy(path, fr->filename, sizeof(path) - 1);
+@@ -520,6 +624,7 @@ static void __load_file_work_cb(uv_work_t* wk)
+         assert(path_end != NULL);
+         *path_end = '\0';
+         __create_dir(path, fr);
++#endif
+         fd = open(fr->filename, oflags, 0777);
+         if (fd < 0) {
+             fr->r = -errno;
+@@ -659,6 +764,9 @@ void __file_load(FeatureInstanceHandle feature, T* param, int type)
+     if (!check_str(param->uri) || ((type == FILE_WRITETEXT || type == FILE_WRITEARRBUF) && is_path_in_tmp(param->uri))) {
+         return __invoke_fr_cb(fr, FT_ERR_ARGS, "invalid file path", NULL);
+     }
++#ifdef SF57_APP_FILES
++    app_path = app_file_path(fc->pkg_name, param->uri, type == FILE_READTEXT || type == FILE_READARRBUF);
++#else
+     if (*(param->uri) == '/' && (type == FILE_READTEXT || type == FILE_READARRBUF)) {
+         app_path = (char*)malloc(CONFIG_PATH_MAX);
+         memset(app_path, 0, CONFIG_PATH_MAX);
+@@ -671,6 +779,7 @@ void __file_load(FeatureInstanceHandle feature, T* param, int type)
+     } else {
+         app_path = app_relative_to_absolute_path(fc->pkg_name, param->uri);
+     }
++#endif
+
+     if (!app_path) {
+         FILE_ERROR("invalid file path: %s", param->uri);
+@@ -837,7 +946,15 @@ static void __read_dir_c(char* dirname, FileReq* fr, weakref_list_node* dir_list
+             continue;
+         }
+
++#ifdef SF57_APP_FILES
++        int len = snprintf(path, sizeof(path), "%s/%s", dirname, entry->d_name);
++        if (len < 0 || (size_t)len >= sizeof(path)) {
++            fr->r = -ENAMETOOLONG;
++            break;
++        }
++#else
+         snprintf(path, sizeof(path), "%s/%s", dirname, entry->d_name);
++#endif
+
+         file_info = __get_info_c(path, fr);
+         if (file_info == NULL) {
+@@ -1023,7 +1140,11 @@ static void __dir_load(FeatureInstanceHandle feature, T* param, int type)
+     if (!param->uri || ((type == FILE_MKDIR || type == FILE_RMDIR) && is_path_in_tmp(param->uri))) {
+         return __invoke_fr_cb(fr, FT_ERR_ARGS, "invalid path", NULL);
+     }
++#ifdef SF57_APP_FILES
++    app_path = app_file_path(fc->pkg_name, param->uri, type == FILE_GET || type == FILE_LIST);
++#else
+     app_path = app_relative_to_absolute_path(fc->pkg_name, param->uri);
++#endif
+     if (!app_path) {
+         FILE_ERROR("invalid file path: %s", param->uri);
+         return __invoke_fr_cb(fr, FT_ERR_ARGS, "invalid path", NULL);

@@ -1,0 +1,54 @@
+diff --git a/cmake/nuttx_add_jidl.cmake b/cmake/nuttx_add_jidl.cmake
+index 3cd3384a..f1160e71 100644
+--- a/cmake/nuttx_add_jidl.cmake
++++ b/cmake/nuttx_add_jidl.cmake
+@@ -121,17 +121,40 @@ function(nuttx_add_jidl)
+
+     set(JIDL_SRC ${JIDL_OUT_DIR}/${JIDL_OUT_NAME}.${OUT_SRC_EXT})
+     set(JIDL_HEADER ${JIDL_OUT_DIR}/${JIDL_OUT_NAME}.h)
+-    file(WRITE ${JIDL_SRC} )
+-    file(WRITE ${JIDL_HEADER} )
+
+     set(JIDL_TARGET jidl_${JIDL_NAME}_target)
+-    add_custom_target(
+-      ${JIDL_TARGET}
+-      COMMAND
+-        ${JIDL_TOOL} ${JIDL_PATH} ${JIDL_FLAGS} --out-dir ${JIDL_OUT_DIR}
+-        --header ${JIDL_OUT_NAME}.h --source ${JIDL_OUT_NAME}.${OUT_SRC_EXT}
+-      WORKING_DIRECTORY ${CMAKE_CURRENT_LIST_DIR}
+-      COMMENT "JIDL: generating glue files for ${JIDL_NAME}.jidl")
++    if(CMAKE_HOST_APPLE AND CONFIG_ARCH_CHIP_SF32LB57X AND CONFIG_QUICKAPP
++       AND NOT JIDL_FLAGS AND OUT_SRC_EXT STREQUAL "cpp")
++      # The prebuilt generator is Linux x86-64. The Python generator writes
++      # its AST beside the input, so operate on a private build-tree copy.
++      set(tool_dir ${NUTTX_APPS_DIR}/frameworks/runtimes/feature/tools/jidl)
++      set(generator ${tool_dir}/jsongensource.py)
++      set(input ${JIDL_OUT_DIR}/${JIDL_NAME}.jidl)
++      configure_file(${JIDL_PATH} ${input} COPYONLY)
++      # List the generated outputs so Ninja rebuilds the matching objects
++      # on the same invocation as any JIDL or template change.
++      add_custom_command(
++        OUTPUT ${JIDL_SRC} ${JIDL_HEADER}
++        DEPENDS ${input} ${generator} ${tool_dir}/jidl.py ${tool_dir}/jidlast.py
++                ${tool_dir}/cpp_keywords.py ${tool_dir}/json_ast_source.mt
++                ${tool_dir}/json_ast_header.mt
++        COMMAND ${Python3_EXECUTABLE} -B ${generator} ${input}
++                -out-dir ${JIDL_OUT_DIR} -header ${JIDL_OUT_NAME}.h
++                -source ${JIDL_OUT_NAME}.${OUT_SRC_EXT}
++        WORKING_DIRECTORY ${JIDL_OUT_DIR}
++        VERBATIM)
++      add_custom_target(${JIDL_TARGET} DEPENDS ${JIDL_SRC} ${JIDL_HEADER})
++    else()
++      file(WRITE ${JIDL_SRC} )
++      file(WRITE ${JIDL_HEADER} )
++      add_custom_target(
++        ${JIDL_TARGET}
++        COMMAND
++          ${JIDL_TOOL} ${JIDL_PATH} ${JIDL_FLAGS} --out-dir ${JIDL_OUT_DIR}
++          --header ${JIDL_OUT_NAME}.h --source ${JIDL_OUT_NAME}.${OUT_SRC_EXT}
++        WORKING_DIRECTORY ${CMAKE_CURRENT_LIST_DIR}
++        COMMENT "JIDL: generating glue files for ${JIDL_NAME}.jidl")
++    endif()
+
+     add_dependencies(${TARGET} ${JIDL_TARGET})
+     target_sources(${TARGET} PRIVATE ${JIDL_SRC})

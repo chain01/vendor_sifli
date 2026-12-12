@@ -55,6 +55,15 @@ struct stream_s
 static struct stream_s g_dac;
 static struct stream_s g_mic;
 
+static int audio_power(unsigned int pin, bool on)
+{
+#ifdef CONFIG_SF57_LCD_AUDIO
+  return sf57_lcd_audio_power(pin, on);
+#else
+  return sf57_pinmux_set_output(pin, on);
+#endif
+}
+
 /* No file operations, waiting or upper-half callbacks in DMA context. */
 
 static void dma_irq(struct dma_chan_s *chan, void *arg, ssize_t length)
@@ -233,7 +242,7 @@ static int transfer(struct stream_s *s, struct dma_chan_s *chan)
   else
     {
       sf57_dac_enable();
-      ret = sf57_pinmux_set_output(s->power, true);
+      ret = audio_power(s->power, true);
       if (ret < 0)
         {
           return ret;
@@ -362,7 +371,7 @@ static int run_stream(struct stream_s *s)
     {
       if (s->rx)
         {
-          ret = sf57_pinmux_set_output(s->power, true);
+          ret = audio_power(s->power, true);
           if (ret == OK)
             {
               ret = nxsig_usleep(11000);
@@ -396,7 +405,8 @@ static int run_stream(struct stream_s *s)
               nxsig_usleep(6000);
             }
 
-          sf57_pinmux_set_output(s->power, false);
+          stopret = audio_power(s->power, false);
+          if (ret == OK) ret = stopret;
           sf57_dac_disable();
         }
 
@@ -417,7 +427,8 @@ static int run_stream(struct stream_s *s)
       if (s->rx)
         {
           sf57_pdm_shutdown();
-          sf57_pinmux_set_output(s->power, false);
+          stopret = audio_power(s->power, false);
+          if (ret == OK) ret = stopret;
         }
       else
         {
@@ -655,10 +666,10 @@ static void setup(struct stream_s *s, bool rx, unsigned int pin)
 
 int sf57_audio_initialize(unsigned int pa_enable, unsigned int mic_enable)
 {
-  int ret = sf57_pinmux_set_output(pa_enable, false);
+  int ret = audio_power(pa_enable, false);
   if (ret == OK)
     {
-      ret = sf57_pinmux_set_output(mic_enable, false);
+      ret = audio_power(mic_enable, false);
     }
 
   if (ret == OK)

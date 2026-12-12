@@ -1,0 +1,26 @@
+// SPDX-License-Identifier: Apache-2.0
+module system.record @1.0
+
+struct Recording {
+    string uri
+    int duration
+}
+
+callback recorded(Recording data)
+callback failed(string message, int code)
+callback completed()
+
+struct StartOptions {
+    int duration = 0
+    int sampleRate = 16000
+    int numberOfChannels = 1
+    string format = "wav"
+    int frameSize = 0
+    callback recorded success = null
+    callback failed fail = null
+    callback completed complete = null
+}
+
+void start(StartOptions options)
+void stop()
+boolean remove()

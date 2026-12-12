@@ -6,10 +6,12 @@ This repository provides self-contained SiFli SoC, shared peripheral/module driv
 
 | Profile | Board | Main features |
 | --- | --- | --- |
+| [`quickapp`](docs/SF57_QUICKAPP.md) | SF32LB57 LCD N16R16 QSPI | QuickApp, touch, EPIC, brightness, storage, files, Wi-Fi and WAV audio |
+| [`epd-quickapp`](docs/SF57_QUICKAPP_MEDIA.md) | SF32LB57 DevKit-EPD V1.1 | QuickApp, manual refresh, touch, HTTP, microphone and speaker |
 | `phase2` | SF32LB57 LCD N16R16 QSPI | CO5300, LVGL/EPIC, touch and keys, SDMMC1 TF, SDMMC2 Wi-Fi, SPI2 and ADB |
 | `epd` | SF32LB57 DevKit-EPD V1.1 | 684 × 1216 E0470A03, front light, touch and keys, four-bit SDMMC2 TF, SDMMC1 Wi-Fi, dual microphones and speaker |
 
-Both profiles include UART DMA, ADC, RTC alarms, watchdogs, PWM, capture,
+The `phase2` and `epd` profiles include UART DMA, ADC, RTC alarms, watchdogs, PWM, capture,
 quadrature decoding, ACPU mailbox RPMsg, HASH, CRC, JPEGD and eZip. See the
 [board guide and test results](docs/SF57_BOARDS.md), [host tools](tools/sf57/README.md)
 and [source notices](docs/SF57_NOTICES.md). Verify the panel label before

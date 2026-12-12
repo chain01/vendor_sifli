@@ -338,7 +338,7 @@ static inline void nor_invalidate(size_t offset, size_t bytes)
 
 static bool nor_bounds(off_t first, size_t count, size_t limit)
 {
-  return first >= 0 && (size_t)first <= limit &&
+  return first >= 0 && (uintmax_t)first <= limit &&
          count <= limit - (size_t)first;
 }
 
@@ -446,7 +446,7 @@ static ssize_t nor_read(struct mtd_dev_s *dev, off_t first, size_t count,
       return ret;
     }
 
-  memcpy(buffer, (const void *)(part->base + first), count);
+  memcpy(buffer, (const void *)(part->base + (size_t)first), count);
   nxmutex_unlock(&g_nor_lock);
   return count;
 }

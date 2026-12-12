@@ -19,6 +19,12 @@ struct co5300_status_s
   uint32_t brightness;
   uint32_t recoveries;
   uint32_t failed;
+#ifdef CONFIG_QUICKAPP
+  uint32_t updates;
+  uint32_t sram_updates;
+  uint32_t pixels;
+  uint32_t last_ms;
+#endif
 };
 
 struct co5300_sample_s

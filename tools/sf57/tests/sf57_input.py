@@ -41,6 +41,8 @@ mock = r'''
 #define LOG_WARNING 4
 #define syslog(...) ((void)0)
 #define MSEC2TICK(n) (n)
+#define TICK2MSEC(n) (n)
+#define clock_systime_ticks() 1234
 typedef int mutex_t;
 #define NXMUTEX_INITIALIZER 0
 static int nxmutex_lock(int *m) { assert(!*m); *m = 1; return 0; }
@@ -113,7 +115,10 @@ static int I2C_TRANSFER(struct i2c_master_s *bus, struct i2c_msg_s *m, int n) {
     }
     return 0;
 }
+static int last_x, last_y;
 static void touch_event(void *p, struct touch_sample_s *s) {
+    last_x = s->point[0].x;
+    last_y = s->point[0].y;
     assert(p && s->npoints==1 && nt < 32);
     assert(s->point[0].x < SF57_TOUCH_WIDTH && s->point[0].y < SF57_TOUCH_HEIGHT);
     touch_log[nt++] = s->point[0].flags & 7;
@@ -189,6 +194,16 @@ int main(int argc, char **argv) {
     assert(g_status.irq_enabled == (irq_ret == 0));
     scans(8);
     assert(g_keys.offset==684 && !nk && !nt && g_status.online && !g_status.invalid);
+#ifdef CONFIG_QUICKAPP
+    assert(!sf57_input_tap() && g_status.tap_up_ms==1234);
+    assert(nt==2 && touch_log[0]==TOUCH_DOWN && touch_log[1]==TOUCH_UP);
+    assert(last_x==195 && last_y==225 && !nk && !g_status.downs && !g_status.ups);
+    g_status.pressed=true;
+    assert(sf57_input_tap()==-EBUSY && nt==2);
+    g_status.pressed=false;
+    nt=0;
+    puts("PASS QuickApp center tap and busy input rejection");
+#endif
     report[1]=1; contact(0,0,1,0,0);
     if(irq_ret) scans(1);
     else {
@@ -283,11 +298,12 @@ with tempfile.TemporaryDirectory() as tmp:
     p.write_text(mock + '\n' + driver + '\n' + cases)
     exe = p.with_suffix('')
     for extra in ([], ['-DCONFIG_SF57_SDCARD=1'],
+                  ['-DCONFIG_SF57_BOARD_INPUT=1', '-DCONFIG_QUICKAPP=1'],
                   ['-DCONFIG_SF57_SDCARD=1', '-DCONFIG_SF57_EPD_INPUT=1']):
         subprocess.run([os.environ.get('CC','cc'), '-std=c11', '-Wall', '-Werror', *extra,
                     '-I', board / 'include', '-I', board / 'src', p, '-o', exe], check=True)
         for mode in ['interrupt', 'fallback']:
-            print(f'Test {mode} TF={bool(extra)} EPD={len(extra)==2}', flush=True)
+            print(f'Test {mode} {extra}', flush=True)
             subprocess.run([exe] + ([] if mode == 'interrupt' else [mode]), check=True)
         if '-DCONFIG_SF57_EPD_INPUT=1' in extra:
             subprocess.run([exe, 'stuck'], check=True)

@@ -1,0 +1,23 @@
+diff --git a/tools/jidl/json_ast_source.mt b/tools/jidl/json_ast_source.mt
+index 7276adc..911588a 100644
+--- a/tools/jidl/json_ast_source.mt
++++ b/tools/jidl/json_ast_source.mt
+@@ -43,6 +43,9 @@ static OptionalType ${module_name}_${name}_opt_type = {
+ <%
+   for member in members:
+     member_item = {}
++    # Only the native field name must avoid C++ keywords. The JS key is
++    # part of the public JIDL contract (e.g. system.storage.get.default).
++    member_item['js_name'] = member['name']
+     member_item['name'] = render.toMemberName(member['name'])
+     member_type = member['type']
+     cpp_type = render.GenerateCppType(member_type)
+@@ -83,7 +86,7 @@ static ObjectMember ${module_name}_${struct_name}_struct_members[] = {
+   member_ft = member_item['ft_expr']
+   cpp_type = member_item['cpp_type']
+ %>\
+-    { "${member_name}", ${member_ft}, offsetof(${module_name}_${struct_name}, ${member_name}), sizeof(${cpp_type}) },
++    { "${member_item['js_name']}", ${member_ft}, offsetof(${module_name}_${struct_name}, ${member_name}), sizeof(${cpp_type}) },
+ %endfor
+     { NULL },
+ };

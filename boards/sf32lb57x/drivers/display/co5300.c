@@ -2,11 +2,15 @@
 /* CO5300 390x450 portrait module on a SiFli LCDC QSPI bus. */
 
 #include <nuttx/arch.h>
+#include <nuttx/clock.h>
 #include <nuttx/kmalloc.h>
 #include <nuttx/lcd/lcd.h>
 #include <nuttx/mutex.h>
 #include <nuttx/signal.h>
 #include <arch/board/board.h>
+#ifdef CONFIG_QUICKAPP
+#  include <arch/board/sf57_layout.h>
+#endif
 #include <arch/chip/lcdc.h>
 #include <errno.h>
 #include <string.h>
@@ -39,6 +43,12 @@ static uint16_t g_run[XRES];
 static int (*g_reset_panel)(void);
 static uint32_t g_recoveries;
 static uint32_t g_failed;
+#ifdef CONFIG_QUICKAPP
+static uint32_t g_updates;
+static uint32_t g_sram_updates;
+static uint32_t g_pixels;
+static uint32_t g_last_ms;
+#endif
 static bool g_reset_blocked;
 static bool g_on;
 static uint8_t g_brightness;
@@ -129,16 +139,46 @@ static int putarea(struct lcd_dev_s *dev, fb_coord_t y0, fb_coord_t y1,
       return -ENODEV;
     }
 
-  for (unsigned int y = y0; y <= (unsigned int)y1; y++)
+  unsigned int rows = y1 - y0 + 1;
+  if (w == XRES && (size_t)stride == bytes)
     {
-      memcpy(&g_frame[y * XRES + x0], data, bytes);
-      if (y != (unsigned int)y1)
+      memcpy(&g_frame[y0 * XRES], data, bytes * rows);
+    }
+  else
+    {
+      for (unsigned int i = 0; i < rows; i++)
         {
-          data += stride;
+          memcpy(&g_frame[(y0 + i) * XRES + x0], data + i * stride, bytes);
         }
     }
 
-  ret = g_resync ? flush(0, 0, XRES - 1, YRES - 1) : flush(x0, y0, x1, y1);
+#ifdef CONFIG_QUICKAPP
+  /* The LVGL worker owns this SRAM tile until the blocking DMA returns.
+   * Keep the PSRAM shadow for panel recovery, but avoid cleaning and
+   * reading it back on every aligned update. Odd edges need the shadow.
+   */
+
+  uintptr_t start = (uintptr_t)data;
+  size_t span = (rows - 1) * (size_t)stride + bytes;
+  if (!g_resync && stride <= SF57_LCDC_MAX_STRIDE &&
+      ((x0 | y0 | w | rows) & 1u) == 0 &&
+      ((start | stride) & 3u) == 0 && start >= SF57_SRAM_BASE &&
+      span <= SF57_SRAM_SIZE && start - SF57_SRAM_BASE <= SF57_SRAM_SIZE - span)
+    {
+      ret = window(x0, y0, x1, y1);
+      if (ret == OK)
+        {
+          ret = sf57_lcdc_blit(write_ram_cmd(), (const uint16_t *)data,
+                               w, rows, stride);
+          if (ret == OK) g_sram_updates++;
+        }
+    }
+  else
+#endif
+    {
+      ret = g_resync ? flush(0, 0, XRES - 1, YRES - 1) : flush(x0, y0, x1, y1);
+    }
+
   g_resync = ret < 0;
 #else
   if (!g_ready)
@@ -152,6 +192,19 @@ static int putarea(struct lcd_dev_s *dev, fb_coord_t y0, fb_coord_t y1,
     {
       ret = sf57_lcdc_blit(write_ram_cmd(), (const uint16_t *)data,
                            w, h, stride);
+    }
+#endif
+
+#ifdef CONFIG_QUICKAPP
+  /* The LCDC waits for DMA completion and idle before returning. Keep
+   * the timestamp here, not in LVGL's asynchronous flush callback.
+   */
+
+  if (ret == OK)
+    {
+      g_last_ms = TICK2MSEC(clock_systime_ticks());
+      g_updates++;
+      g_pixels += w * (y1 - y0 + 1);
     }
 #endif
 
@@ -334,6 +387,12 @@ static int panel_status_locked(struct co5300_status_s *state)
 
   state->recoveries = g_recoveries;
   state->failed = g_failed;
+#ifdef CONFIG_QUICKAPP
+  state->updates = g_updates;
+  state->sram_updates = g_sram_updates;
+  state->pixels = g_pixels;
+  state->last_ms = g_last_ms;
+#endif
   return ret;
 }
 

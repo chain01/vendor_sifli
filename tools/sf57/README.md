@@ -2,6 +2,10 @@
 
 将本仓库放在完整 openvela 工作区的 `vendor/sifli`，从含有 `build.sh`、`nuttx/`、`prebuilts/` 的工作区顶层运行下列命令。`epd` 对应墨水屏板，`phase2` 对应 LCD 综合配置。省略配置时默认使用 LCD 的 `epic`。
 
+LCD 的 `quickapp` 配置可用 `build`、`verify`、`flash` 和 `test`。首次构建先运行 `vendor/sifli/tools/sf57/apply-quickapp-patches.sh`，按[快应用说明](../../docs/SF57_QUICKAPP.md)配置依赖。在默认计数器上使用 `SF57_QA_PERF=1` 可追加 24 次触摸延迟测量。换成 `com.example.sf57.check` 后，`test` 自动验证亮度、文件和跨重启存储。
+
+墨水屏的 `epd-quickapp` 默认打包媒体示例。配网、录放和屏幕刷新都需要显式触发。请核实板型、屏幕 VCOM 和串口，见[媒体示例与测试开关](../../docs/SF57_QUICKAPP_MEDIA.md)。
+
 ## macOS 依赖
 
 Apple Silicon 上使用 Xcode Command Line Tools、Homebrew 的 `python@3.12`、`gnu-sed`、`coreutils`、`cmake`、`ninja` 及 openvela 构建依赖。请先准备好支持 macOS 的 openvela 工作区和 `prebuilts/gcc/darwin-aarch64/arm-none-eabi/bin/` 下的交叉工具链。构建需要 Python 的 `kconfiglib`，串口测试和终端还需 `pyserial`。脚本优先使用已激活的 Python 虚拟环境。
@@ -17,7 +21,7 @@ sf57=vendor/sifli/tools/sf57/sf57
 "$sf57" verify phase2
 ```
 
-`hostcheck` 只运行 20 项离线测试，可用 `python3 -B vendor/sifli/tools/sf57/tests/sf57_epd_pack.py` 单独检查分区和串口保护。请勿批量执行所有 Python 文件，部分脚本用于实板或局域网测试。
+`hostcheck` 只运行 21 项离线测试，可用 `python3 -B vendor/sifli/tools/sf57/tests/sf57_epd_pack.py` 单独检查分区和串口保护。请勿批量执行所有 Python 文件，部分脚本用于实板或局域网测试。
 
 `build` 使用 CMake 并自动校验。已有产物可用 `verify` 重新导出、打包并逐文件比较。镜像位于 `cmake_out/sf57-<配置>/images/`。日志、NOR 备份和缓存保存在本工具目录下的 `logs/` 和 `.cache/`，Git 会忽略这些文件。
 

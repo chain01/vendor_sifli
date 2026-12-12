@@ -1,0 +1,102 @@
+diff --git a/src/uv_db.c b/src/uv_db.c
+index 6de13fe..c8d3ffa 100644
+--- a/src/uv_db.c
++++ b/src/uv_db.c
+@@ -165,7 +165,7 @@ error:
+
+ static int db_index_to_key(uv_db_t* handle, int32_t* index, char** key)
+ {
+-    unqlite_kv_cursor* curros;
++    unqlite_kv_cursor* curros = NULL;
+     int res, key_len, offset = 0;
+     *key = NULL;
+
+@@ -197,7 +197,8 @@ static int db_index_to_key(uv_db_t* handle, int32_t* index, char** key)
+     return 0;
+ error:
+     free(*key);
+-    if (handle->db) {
++    *key = NULL;
++    if (curros) {
+         unqlite_kv_cursor_release(handle->db, curros);
+     }
+     return res;
+@@ -215,11 +216,15 @@ static void db_work_cb(uv_work_t* work_req)
+     case UV_DB_OP_SET:
+         len = req->value.len;
+         req->status = unqlite_kv_store(req->handle->db, req->key, -1, req->value.base, len);
+-        unqlite_commit(req->handle->db);
++        if (req->status == UNQLITE_OK) {
++            req->status = unqlite_commit(req->handle->db);
++        }
+         break;
+     case UV_DB_OP_DELETE:
+         req->status = unqlite_kv_delete(req->handle->db, req->key, -1);
+-        unqlite_commit(req->handle->db);
++        if (req->status == UNQLITE_OK) {
++            req->status = unqlite_commit(req->handle->db);
++        }
+         break;
+     case UV_DB_OP_KEY:
+         req->status = db_index_to_key(req->handle, (int32_t*)&req->value.len, (char**)&req->key);
+@@ -296,7 +301,11 @@ int uv_db_init(uv_loop_t* loop, uv_db_t** handle, const char* name)
+     assert_res(*handle, UV_ENOMEM);
+     (*handle)->loop = loop;
+     res = unqlite_open(&(*handle)->db, name, UNQLITE_OPEN_CREATE);
+-    assert_res(res == UNQLITE_OK, res);
++    if (res != UNQLITE_OK) {
++        free(*handle);
++        *handle = NULL;
++        return res;
++    }
+     uv__queue_init(&(*handle)->queue);
+     (*handle)->closing = 0;
+ error:
+@@ -351,10 +360,9 @@ int uv_db_set(uv_db_t* handle, const char* key, uv_buf_t* value, uv_db_callback
+     req->value.len = value->len;
+     req->handle = handle;
+     req->op = UV_DB_OP_SET;
+-    uv__queue_insert_tail(&handle->queue, &req->node);
+-
+     res = uv_queue_work(handle->loop, &req->work_req, db_work_cb, db_after_work_cb);
+     assert_res(res == 0, res);
++    uv__queue_insert_tail(&handle->queue, &req->node);
+
+     return 0;
+ error:
+@@ -386,10 +394,9 @@ int uv_db_get(uv_db_t* handle, const char* key, uv_buf_t* value, uv_db_callback
+     req->key = key;
+     req->handle = handle;
+     req->op = UV_DB_OP_GET;
+-    uv__queue_insert_tail(&handle->queue, &req->node);
+-
+     res = uv_queue_work(handle->loop, &req->work_req, db_work_cb, db_after_work_cb);
+     assert_res(res == 0, res);
++    uv__queue_insert_tail(&handle->queue, &req->node);
+
+     return 0;
+ error:
+@@ -417,10 +424,9 @@ int uv_db_delete(uv_db_t* handle, const char* key, uv_db_callback cb, void* arg)
+     req->key = key;
+     req->handle = handle;
+     req->op = UV_DB_OP_DELETE;
+-    uv__queue_insert_tail(&handle->queue, &req->node);
+-
+     res = uv_queue_work(handle->loop, &req->work_req, db_work_cb, db_after_work_cb);
+     assert_res(res == 0, res);
++    uv__queue_insert_tail(&handle->queue, &req->node);
+
+     return 0;
+ error:
+@@ -449,10 +455,9 @@ int uv_db_key(uv_db_t* handle, int index, char** key, uv_db_callback cb, void* a
+     req->value.len = index;
+     req->handle = handle;
+     req->op = UV_DB_OP_KEY;
+-    uv__queue_insert_tail(&handle->queue, &req->node);
+-
+     res = uv_queue_work(handle->loop, &req->work_req, db_work_cb, db_after_work_cb);
+     assert_res(res == 0, res);
++    uv__queue_insert_tail(&handle->queue, &req->node);
+
+     return 0;
+ error:

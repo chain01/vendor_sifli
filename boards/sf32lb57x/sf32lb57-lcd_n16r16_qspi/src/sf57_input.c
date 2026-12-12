@@ -324,29 +324,130 @@ void sf57_input_status(struct sf57_input_status_s *out)
   nxmutex_unlock(&g_lock);
 }
 
-#ifdef CONFIG_SF57_EPIC_DIAG
+#if defined(CONFIG_QUICKAPP) && defined(CONFIG_SF57_EPD_INPUT)
+/* Pick the first physical pixel mapped to the requested logical pixel. */
+
+static uint16_t qa_scale(uint16_t value)
+{
+  return (value * SF57_QA_SCALE_NUM + SF57_QA_SCALE_DEN - 1) /
+         SF57_QA_SCALE_DEN;
+}
+
+int sf57_epd_input_tap(uint16_t x, uint16_t y)
+{
+  struct sf57_pointer_s contact = {0};
+  struct touch_sample_s sample = {0};
+  uint8_t frame[SF57_FRAME_BYTES] = {0};
+  uint32_t irqs;
+  int ret;
+
+  if (x >= SF57_QA_WIDTH || y >= SF57_QA_HEIGHT) return -EINVAL;
+  ret = nxmutex_lock(&g_lock);
+  if (ret < 0) return ret;
+  if (!g_bus || !g_status.online || g_resetting)
+    {
+      ret = -ENODEV;
+      goto out;
+    }
+
+  if (g_status.pressed || g_status.key)
+    {
+      ret = -EBUSY;
+      goto out;
+    }
+
+  /* An interrupt may still be queued on LPWORK. Check the controller
+   * without consuming the driver's pointer state or physical counters.
+   */
+
+  irqs = g_irqs;
+  ret = ft_read(0x02, frame + 1, SF57_CTP_REPORT);
+  if (ret < 0) goto out;
+  /* Only P1 is present in the report. With multiple contacts, P1 may
+   * already be lifting while another finger remains on the panel.
+   */
+
+  if ((frame[1] > 1 && frame[1] < 16) ||
+      sf57_decode_touch(&contact, frame) != SF57_NONE || irqs != g_irqs)
+    {
+      ret = -EBUSY;
+      goto out;
+    }
+
+  /* Queue both records in the touchscreen FIFO before letting the
+   * worker report another physical event. Never sleep with g_lock held.
+   */
+
+  sample.npoints = 1;
+  sample.point[0].x = SF57_QA_OFFSET_X + qa_scale(x);
+  sample.point[0].y = SF57_QA_OFFSET_Y + qa_scale(y);
+  sample.point[0].flags = TOUCH_POS_VALID | TOUCH_ID_VALID | TOUCH_DOWN;
+  touch_event(g_touch.priv, &sample);
+  sample.point[0].flags = TOUCH_POS_VALID | TOUCH_ID_VALID | TOUCH_UP;
+  g_status.tap_up_ms = TICK2MSEC(clock_systime_ticks());
+  touch_event(g_touch.priv, &sample);
+  ret = OK;
+
+out:
+  nxmutex_unlock(&g_lock);
+  return ret;
+}
+#endif
+
+#if defined(CONFIG_SF57_EPIC_DIAG) || \
+    (defined(CONFIG_QUICKAPP) && defined(CONFIG_SF57_BOARD_INPUT))
 /* Explicit NSH test only. Go through the real upper halves, without
  * incrementing any hardware counters or taking the working bus offline.
  * An interrupted wait still sends the corresponding release.
  */
 
-int sf57_input_replay(void)
+static int replay_touch(uint16_t x, uint16_t y)
 {
   struct sf57_input_status_s s;
   struct touch_sample_s t = {0};
   sf57_input_status(&s);
-  if (!g_bus || !g_have_keys) return -ENODEV;
+  if (!g_bus) return -ENODEV;
   if (s.pressed || s.key) return -EBUSY;
 
   t.npoints = 1;
-  t.point[0].x = 195; /* Widgets Analytics tab */
-  t.point[0].y = 22;
+  t.point[0].x = x;
+  t.point[0].y = y;
   t.point[0].flags = TOUCH_POS_VALID | TOUCH_ID_VALID | TOUCH_DOWN;
   touch_event(g_touch.priv, &t);
   nxsig_usleep(90000);
   t.point[0].flags = TOUCH_POS_VALID | TOUCH_ID_VALID | TOUCH_UP;
+#ifdef CONFIG_QUICKAPP
+  nxmutex_lock(&g_lock);
+  g_status.tap_up_ms = TICK2MSEC(clock_systime_ticks());
+  nxmutex_unlock(&g_lock);
+#endif
   touch_event(g_touch.priv, &t);
   nxsig_usleep(350000);
+  return OK;
+}
+#endif
+
+#if defined(CONFIG_QUICKAPP) && defined(CONFIG_SF57_BOARD_INPUT)
+int sf57_input_tap(void)
+{
+  return replay_touch(SF57_TOUCH_WIDTH / 2, SF57_TOUCH_HEIGHT / 2);
+}
+
+int sf57_input_tap_at(uint16_t x, uint16_t y)
+{
+  if (x >= SF57_TOUCH_WIDTH || y >= SF57_TOUCH_HEIGHT) return -EINVAL;
+  return replay_touch(x, y);
+}
+#endif
+
+#ifdef CONFIG_SF57_EPIC_DIAG
+int sf57_input_replay(void)
+{
+  struct sf57_input_status_s s;
+  int ret;
+  if (!g_have_keys) return -ENODEV;
+  ret = replay_touch(195, 22); /* Widgets Analytics tab */
+  if (ret < 0) return ret;
 
   for (unsigned i = 0; i < 3; i++)
     {

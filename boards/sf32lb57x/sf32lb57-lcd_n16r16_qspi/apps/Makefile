@@ -71,7 +71,7 @@ MAINSRC += lcdtest.c
 STACKSIZE += 4096
 endif
 
-ifeq ($(CONFIG_SF57_EPD_AUDIO),y)
+ifneq ($(filter y,$(CONFIG_SF57_EPD_AUDIO) $(CONFIG_SF57_LCD_AUDIO)),)
 PROGNAME += audioctl
 MAINSRC += audioctl.c
 STACKSIZE += 6144

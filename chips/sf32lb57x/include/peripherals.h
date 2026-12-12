@@ -65,7 +65,10 @@ FAR struct dma_dev_s *sf57_dma_get_device(void);
 void sf57_dma_initialize(void);
 #endif
 
-#ifdef CONFIG_SF57_EPD_AUDIO
+#ifdef CONFIG_SF57_LCD_AUDIO
+int sf57_lcd_audio_power(unsigned int pin, bool on);
+#endif
+#if defined(CONFIG_SF57_EPD_AUDIO) || defined(CONFIG_SF57_LCD_AUDIO)
 int sf57_audio_initialize(unsigned int pa_enable, unsigned int mic_enable);
 #endif
 

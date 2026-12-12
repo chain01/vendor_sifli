@@ -56,7 +56,7 @@ with tempfile.TemporaryDirectory() as d:
     }
     for script in helpers:
         shutil.copy2(tools / script, sandbox / script)
-    for profile in ("epd", "phase2", "epic"):
+    for profile in ("epd", "epd-quickapp", "phase2", "epic", "quickapp"):
         target = tmp / board.relative_to(root) / "configs" / profile
         target.mkdir(parents=True)
         (target / "defconfig").touch()

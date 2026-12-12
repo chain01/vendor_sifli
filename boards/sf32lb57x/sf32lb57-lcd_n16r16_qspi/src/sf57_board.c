@@ -265,6 +265,65 @@ out:
 }
 #endif /* CONFIG_SF57_WIFI */
 
+#ifdef CONFIG_SF57_LCD_AUDIO
+/* DevKit-LCD V1.0 and V1.1, sheets 7, 8 and 10. P0.4 and P0.5 have
+ * external pull-downs. Set the output latch low before enabling push-pull.
+ * The panel and Wi-Fi share this expander, so never write a whole port.
+ */
+
+#define LCD_MIC_EN     4u
+#define LCD_AMP_EN     5u
+#define AW9523_GCR     0x11u
+#define AW9523_P0_PUSH (1u << 4)
+
+static struct i2c_master_s *g_audio_i2c;
+
+int sf57_lcd_audio_power(unsigned int pin, bool on)
+{
+  if (!g_audio_i2c || (pin != LCD_MIC_EN && pin != LCD_AMP_EN))
+    {
+      return -EINVAL;
+    }
+
+  uint8_t mask = 1u << pin;
+  int ret;
+  for (unsigned int i = 0; i < 3; i++)
+    {
+      ret = aw9523_update_bits(g_audio_i2c, SF57_AW9523_ADDR,
+                                AW9523_REG_OUT0, mask, on ? mask : 0);
+      if (ret == OK) break;
+      nxsig_usleep(1000);
+    }
+
+  return ret;
+}
+
+static int lcd_audio_setup(struct i2c_master_s *i2c)
+{
+  const uint8_t pins = (1u << LCD_AMP_EN) | (1u << LCD_MIC_EN);
+  int ret = aw9523_lock();
+  if (ret < 0) return ret;
+
+  ret = aw9523_verify_id_locked(i2c, SF57_AW9523_ADDR);
+  if (ret == OK)
+    ret = aw9523_update_bits_locked(i2c, SF57_AW9523_ADDR,
+                                      AW9523_REG_OUT0, pins, 0);
+  if (ret == OK)
+    ret = aw9523_update_bits_locked(i2c, SF57_AW9523_ADDR,
+                                      AW9523_REG_LEDMODE0, pins, pins);
+  if (ret == OK)
+    ret = aw9523_update_bits_locked(i2c, SF57_AW9523_ADDR,
+                                      AW9523_GCR, AW9523_P0_PUSH, AW9523_P0_PUSH);
+  if (ret == OK)
+    ret = aw9523_update_bits_locked(i2c, SF57_AW9523_ADDR,
+                                      AW9523_REG_CFG0, pins, 0);
+  aw9523_unlock();
+  if (ret < 0) return ret;
+  g_audio_i2c = i2c;
+  return sf57_audio_initialize(LCD_AMP_EN, LCD_MIC_EN);
+}
+#endif
+
 int board_app_initialize(uintptr_t arg)
 {
   int ret;
@@ -412,6 +471,14 @@ int board_app_initialize(uintptr_t arg)
   if (ret < 0)
     {
       syslog(LOG_ERR, "SF57 display: initialization failed %d\n", ret);
+    }
+#endif
+
+#ifdef CONFIG_SF57_LCD_AUDIO
+  ret = i2c ? lcd_audio_setup(i2c) : -ENODEV;
+  if (ret < 0)
+    {
+      syslog(LOG_ERR, "SF57 LCD: audio setup failed %d\n", ret);
     }
 #endif
 

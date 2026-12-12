@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: Apache-2.0 */
-/* Non-invasive input diagnostics. No events are injected into LVGL. */
+/* Synthetic events enter through NuttX. LVGL is observed via counters. */
 
 #include <nuttx/config.h>
 #include <arch/board/sf57_input.h>
@@ -7,6 +7,12 @@
 #include <stdlib.h>
 #include <string.h>
 #include "sf57_lvinput.h"
+#if defined(CONFIG_QUICKAPP) && defined(SF57_LVINPUT)
+#  include <fcntl.h>
+#  include <sys/ioctl.h>
+#  include <unistd.h>
+#  include "../../drivers/display/co5300.h"
+#endif
 #include "../src/sf57_input_decode.h"
 
 #define EXPECT(expr) do { if (!(expr)) { printf("inputtest: FAIL line %d\n", \
@@ -52,6 +58,79 @@ static int selftest(void)
   return EXIT_SUCCESS;
 }
 
+#if defined(SF57_LVINPUT) && defined(CONFIG_QUICKAPP)
+static int tap(int x, int y)
+{
+  struct sf57_lvinput_s a;
+  struct sf57_lvinput_s b;
+  struct sf57_input_status_s before;
+  struct sf57_input_status_s after;
+
+  sf57_input_status(&before);
+  EXPECT(before.online && !before.pressed && !before.key);
+  sf57_lvinput_status(&a);
+  EXPECT(a.pointer);
+  EXPECT((x < 0 ? sf57_input_tap() : sf57_input_tap_at(x, y)) == 0);
+  sf57_lvinput_status(&b);
+  sf57_input_status(&after);
+  printf("tap: pressed=%lu released=%lu keys=%lu\n",
+         b.pressed - a.pressed, b.released - a.released, b.keys - a.keys);
+  EXPECT(after.online && !after.pressed && !after.key);
+  EXPECT(after.downs == before.downs && after.ups == before.ups);
+  EXPECT(!memcmp(before.presses, after.presses, sizeof(before.presses)));
+  EXPECT(b.pointer && b.keys == a.keys);
+  EXPECT(b.pressed == a.pressed + 1 && b.released == a.released + 1);
+  puts("inputtest: PASS tap");
+  return EXIT_SUCCESS;
+}
+
+/* Only run against the bundled counter. Sample a settled page after
+ * each tap. Its only periodic activity is the panel health check, which
+ * does not submit pixels. The settling delay is outside the measurement.
+ */
+
+static int measure_taps(int fd)
+{
+  struct co5300_status_s prev;
+  struct co5300_status_s next;
+  struct sf57_lvinput_s lv;
+  struct sf57_input_status_s hw;
+  EXPECT(ioctl(fd, CO5300IOC_STATUS, (unsigned long)&prev) == 0);
+  EXPECT(prev.updates > 0 && prev.failed == 0);
+  printf("display: last_ms=%lu updates=%lu pixels=%lu sram=%lu\n",
+         prev.last_ms, prev.updates, prev.pixels, prev.sram_updates);
+  for (unsigned i = 0; i < 24; i++)
+    {
+      /* Sweep the phase relative to the display and input timers. */
+      usleep((i * 7 % 17) * 1000);
+      EXPECT(tap(-1, -1) == EXIT_SUCCESS);
+      sf57_input_status(&hw);
+      sf57_lvinput_status(&lv);
+      EXPECT(ioctl(fd, CO5300IOC_STATUS, (unsigned long)&next) == 0);
+      uint32_t elapsed = next.last_ms - hw.tap_up_ms;
+      uint32_t input = lv.release_ms - hw.tap_up_ms;
+      EXPECT(next.updates != prev.updates && input <= elapsed && elapsed < 350);
+      EXPECT(next.failed == 0 && next.recoveries == prev.recoveries);
+      printf("sample=%u input_ms=%lu total_ms=%lu updates=%lu pixels=%lu sram=%lu\n",
+             i + 1, input, elapsed, next.updates - prev.updates,
+             next.pixels - prev.pixels, next.sram_updates - prev.sram_updates);
+      prev = next;
+    }
+
+  puts("inputtest: PASS perf");
+  return EXIT_SUCCESS;
+}
+
+static int perf(void)
+{
+  int fd = open("/dev/lcd0", O_RDWR);
+  EXPECT(fd >= 0);
+  int ret = measure_taps(fd);
+  close(fd);
+  return ret;
+}
+#endif
+
 #if defined(SF57_LVINPUT) && defined(CONFIG_SF57_EPIC_DIAG)
 static int replay(void)
 {
@@ -82,16 +161,32 @@ int main(int argc, char **argv)
 {
   struct sf57_input_status_s s;
   if (argc == 2 && !strcmp(argv[1], "selftest")) return selftest();
+#if defined(SF57_LVINPUT) && defined(CONFIG_QUICKAPP)
+  if (argc == 2 && !strcmp(argv[1], "tap")) return tap(-1, -1);
+  if (argc == 4 && !strcmp(argv[1], "tap"))
+    {
+      char *end;
+      long x = strtol(argv[2], &end, 10);
+      EXPECT(end != argv[2] && !*end && x >= 0 && x < SF57_TOUCH_WIDTH);
+      long y = strtol(argv[3], &end, 10);
+      EXPECT(end != argv[3] && !*end && y >= 0 && y < SF57_TOUCH_HEIGHT);
+      return tap(x, y);
+    }
+  if (argc == 2 && !strcmp(argv[1], "perf")) return perf();
+#endif
 #if defined(SF57_LVINPUT) && defined(CONFIG_SF57_EPIC_DIAG)
   if (argc == 2 && !strcmp(argv[1], "replay")) return replay();
 #endif
   if (argc > 2 || (argc == 2 && strcmp(argv[1], "status")))
     {
+      puts("usage: inputtest [status|selftest"
 #if defined(SF57_LVINPUT) && defined(CONFIG_SF57_EPIC_DIAG)
-      puts("usage: inputtest [status|selftest|replay]");
-#else
-      puts("usage: inputtest [status|selftest]");
+           "|replay"
 #endif
+#if defined(SF57_LVINPUT) && defined(CONFIG_QUICKAPP)
+           "|tap [x y]|perf"
+#endif
+           "]");
       return EXIT_FAILURE;
     }
 

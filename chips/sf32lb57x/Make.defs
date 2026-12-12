@@ -71,7 +71,7 @@ endif
 ifeq ($(CONFIG_SF57_GPDMA),y)
 CHIP_CSRCS += sf57_dma.c
 endif
-ifeq ($(CONFIG_SF57_EPD_AUDIO),y)
+ifneq ($(filter y,$(CONFIG_SF57_EPD_AUDIO) $(CONFIG_SF57_LCD_AUDIO)),)
 CHIP_CSRCS += sf57_audio.c sf57_dac.c sf57_pdm.c
 endif
 ifeq ($(CONFIG_SF57_ONESHOT),y)

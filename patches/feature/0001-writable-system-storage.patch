@@ -1,0 +1,378 @@
+diff --git a/modules/Kconfig b/modules/Kconfig
+index 907381f..68ea090 100644
+--- a/modules/Kconfig
++++ b/modules/Kconfig
+@@ -181,2 +181,12 @@ config FEATURE_SYSTEM_STORAGE
+
++config FEATURE_SYSTEM_STORAGE_PATH
++	string "Writable base directory for system.storage"
++	depends on FEATURE_SYSTEM_STORAGE
++	default HAP_APP_PATH if QUICKAPP
++	default "/data/quickapp"
++	---help---
++		UnQLite stores each application's data under system/<package>/usr.db
++		relative to this directory. Set an absolute path without a trailing
++		slash when the application bundle is on a read-only filesystem.
++
+ config FEATURE_SERVICE_WECHAT
+diff --git a/modules/storage_impl.cpp b/modules/storage_impl.cpp
+index bb03ad8..a469aaa 100644
+--- a/modules/storage_impl.cpp
++++ b/modules/storage_impl.cpp
+@@ -14,6 +14,14 @@
+  * limitations under the License.
+  */
+
++#include <errno.h>
++#include <limits.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/stat.h>
++#include <unistd.h>
++
+ #include "quickapp_inspector.h"
+ #include "storage.h"
+ #include "unqlite.h"
+@@ -21,15 +29,9 @@
+
+ static const char* file_tag = "[jidl_feature] storage_impl";
+
+-#ifdef CONFIG_HAP_APP_PATH
+-#define DB_PATH_PREFIX CONFIG_HAP_APP_PATH
+-#else
+-#define DB_PATH_PREFIX "/data/quickapp"
+-#endif
+-
+ typedef struct {
+     uv_db_t* db;
+-    char* db_path;
++    char db_path[PATH_MAX];
+ } StorageContext;
+
+ enum STORAGE_OP {
+@@ -44,7 +46,7 @@ enum STORAGE_OP {
+
+ typedef struct {
+     FeatureInstanceHandle feature;
+-    StorageContext* th;
++    char* key;
+     STORAGE_OP op;
+     FtCallbackId success;
+     FtCallbackId fail;
+@@ -87,48 +89,38 @@ typedef struct {
+         FeatureRemoveCallback(feature, complete); \
+     } while (0)
+
+-int checkpath(const char* path)
++static int storage_path(StorageContext* th, const char* package)
+ {
+-    const char s[] = "/";
+-    char* data;
+-    char *token, *ret;
+-    char* savedptr = NULL;
+-    int res;
+-
+-    data = (char*)malloc(PATH_MAX);
+-    if (data == NULL) {
+-        return -ENOMEM;
+-    }
+-
+-    res = access(path, F_OK);
+-    if (res == 0) {
+-        free(data);
+-        return 0;
+-    }
+-
+-    strcpy(data, path);
+-    ret = strrchr(data, '/');
+-    if (ret == 0) {
+-        free(data);
+-        return 0;
+-    }
+-    *ret++ = 0;
+-    // use strtok_r ranther than strtok because strtok_r is thread safe
+-    token = strtok_r(data, s, &savedptr);
+-    while (token != NULL) {
+-        token = strtok_r(NULL, s, &savedptr);
+-        if (token != NULL) {
+-            *(token - 1) = '/';
++    // A package name must be a single path component.
++    if (!package || !*package || strchr(package, '/') ||
++        !strcmp(package, ".") || !strcmp(package, "..")) {
++        return -EINVAL;
++    }
++
++    int n = snprintf(th->db_path, sizeof(th->db_path),
++        CONFIG_FEATURE_SYSTEM_STORAGE_PATH "/system/%s/usr.db", package);
++    if (n < 0 || (size_t)n + sizeof("_unqlite_journal") > sizeof(th->db_path)) {
++        return -ENAMETOOLONG;
++    }
++
++    // Create only missing directories. Existing files must never be replaced.
++    for (char* p = th->db_path + 1; (p = strchr(p, '/')) != nullptr; ++p) {
++        *p = '\0';
++        struct stat st;
++        int ret = 0;
++        if (stat(th->db_path, &st) == 0) {
++            if (!S_ISDIR(st.st_mode)) {
++                ret = -ENOTDIR;
++            }
++        } else if (errno != ENOENT || (mkdir(th->db_path, 0700) != 0 && errno != EEXIST)) {
++            ret = -errno;
+         }
+-
+-        res = access(data, F_OK);
+-        if (res != 0) {
+-            res = mkdir(data, 0777);
++        *p = '/';
++        if (ret != 0) {
++            return ret;
+         }
+     }
+-
+-    free(data);
+-    return res;
++    return 0;
+ }
+
+ void system_storage_onRegister(const char* feature_name)
+@@ -140,18 +132,16 @@ void system_storage_onCreate(FeatureRuntimeContext ctx,
+     FeatureProtoHandle handle)
+ {
+     FEATURE_LOG_INFO("%s::%s()\n", file_tag, __FUNCTION__);
+-    StorageContext* th = (StorageContext*)malloc(sizeof(StorageContext));
+-    const char* packageName = FeatureGetPackageName(handle);
+-    char name[PATH_MAX] = { 0 };
+-    sprintf(name, DB_PATH_PREFIX "/%s/%s/%s", "system", packageName, "usr.db");
+-    th->db_path = (char*)malloc(strlen(name) + 1);
+-    strcpy(th->db_path, name);
+-    checkpath(th->db_path);
+-    FeatureManagerHandle manager = FeatureGetManagerHandleFromProto(handle);
+-    int ret = uv_db_init(FeatureGetUVLoop(manager), &th->db, name);
++    StorageContext* th = (StorageContext*)calloc(1, sizeof(StorageContext));
++    int ret = th ? storage_path(th, FeatureGetPackageName(handle)) : -ENOMEM;
++    if (ret == 0) {
++        FeatureManagerHandle manager = FeatureGetManagerHandleFromProto(handle);
++        ret = uv_db_init(FeatureGetUVLoop(manager), &th->db, th->db_path);
++    }
+     if (ret != 0) {
+-        FEATURE_LOG_ERROR("%s::%s() uv_db_init error:%d\n", file_tag, __FUNCTION__,
+-            ret);
++        FEATURE_LOG_ERROR("%s::%s() storage open error:%d\n", file_tag, __FUNCTION__, ret);
++        free(th);
++        return;
+     }
+     InspectHostStorageInit(th->db);
+     FeatureSetProtoData(handle, th);
+@@ -174,13 +164,8 @@ void system_storage_onDestroy(FeatureRuntimeContext ctx,
+ {
+     FEATURE_LOG_INFO("%s::%s()\n", file_tag, __FUNCTION__);
+     StorageContext* th = static_cast<StorageContext*>(FeatureGetProtoData(handle));
+-    if (th) {
+-        if (th->db) {
+-            uv_db_close(th->db);
+-        }
+-        if (th->db_path) {
+-            free(th->db_path);
+-        }
++    if (th && th->db) {
++        uv_db_close(th->db);
+     }
+     free(th);
+ }
+@@ -194,8 +179,13 @@ FtInt system_storage_get_length(void* feature, AppendData data)
+ {
+     FeatureProtoHandle proto_handle = FeatureGetProtoHandle(static_cast<FeatureInstanceHandle>(feature));
+     StorageContext* th = static_cast<StorageContext*>(FeatureGetProtoData(proto_handle));
+-    char* key;
+-    return uv_db_key(th->db, -1, &key, NULL, NULL);
++    if (!th || !th->db) {
++        return 0;
++    }
++    // uv_db_key(-1) returns the last zero-based index, or -1 for an empty db.
++    char* key = nullptr;
++    int last = uv_db_key(th->db, -1, &key, NULL, NULL);
++    return last < 0 ? 0 : last + 1;
+ }
+
+ void system_storage_set_length(void* feature, AppendData data, FtInt length) { }
+@@ -203,8 +193,11 @@ void system_storage_set_length(void* feature, AppendData data, FtInt length) { }
+ static StorageHandle* storage_malloc(FeatureInstanceHandle feature)
+ {
+     StorageHandle* handle = (StorageHandle*)malloc(sizeof(StorageHandle));
++    if (!handle) {
++        return nullptr;
++    }
+     handle->feature = FeatureDupInstanceHandle(feature);
+-    handle->th = NULL;
++    handle->key = nullptr;
+     handle->buf = { 0 };
+     handle->op = STORAGE_OP_NONE;
+     handle->success = -1;
+@@ -225,6 +218,7 @@ static void storage_free(StorageHandle* handle)
+         free(handle->buf.base);
+         handle->buf.base = NULL;
+     }
++    free(handle->key);
+     free(handle);
+ }
+
+@@ -239,7 +233,7 @@ static void finish_callback(int status, FeatureInstanceHandle feature,
+         } else {
+             INVOKE_FAIL_CB(fail_id, msg, status);
+         }
+-        INVOKE_COMPLET_CB(complete_id, (status >= 0) ? "success" : "fail");
++        INVOKE_COMPLET_CB(complete_id, (status == 0) ? "success" : "fail");
+         REMOVE_ALL_CBS(success_id, fail_id, complete_id);
+     }
+     storage_free(handle);
+@@ -257,10 +251,9 @@ static void storage_cb(int status, const char* key, uv_buf_t value,
+     but storage feature require default value,not fail*/
+     if (status == UNQLITE_NOTFOUND && handle->op == STORAGE_OP_GET) {
+         status = 0;
+-        ret = handle->buf.base;
++        ret = handle->buf.base ? handle->buf.base : "";
+         finish_callback(status, handle->feature, handle->success, handle->fail,
+             handle->complete, ret, handle);
+-        free(const_cast<char*>(key));
+         return;
+     }
+     /*If the new value is an empty string of length 0, the data item indexed by key is deleted.
+@@ -269,7 +262,6 @@ static void storage_cb(int status, const char* key, uv_buf_t value,
+         status = 0;
+         finish_callback(status, handle->feature, handle->success, handle->fail,
+             handle->complete, ret, handle);
+-        free(const_cast<char*>(key));
+         return;
+     }
+     if (status == 0) {
+@@ -287,7 +279,6 @@ static void storage_cb(int status, const char* key, uv_buf_t value,
+         finish_callback(status, handle->feature, handle->success, handle->fail,
+             handle->complete, uv_strerror(status), handle);
+     }
+-    free(const_cast<char*>(key));
+ }
+
+ void system_storage_wrap_get_sync(FeatureInstanceHandle feature, AppendData data,
+@@ -366,16 +357,24 @@ void system_storage_wrap_get(FeatureInstanceHandle feature, AppendData data,
+             info->complete, info->_default, handle);
+     }
+
+-    handle->th = th;
++    handle->key = strdup(info->key);
++    if (!handle->key) {
++        return finish_callback(-ENOMEM, feature, info->success, info->fail,
++            info->complete, "Out of memory", handle);
++    }
+     handle->op = STORAGE_OP_GET;
+     handle->success = info->success;
+     handle->fail = info->fail;
+     handle->complete = info->complete;
+     if (info->_default != NULL) {
+         handle->buf.base = strdup(info->_default);
++        if (!handle->buf.base) {
++            return finish_callback(-ENOMEM, feature, info->success, info->fail,
++                info->complete, "Out of memory", handle);
++        }
+         handle->buf.len = strlen(info->_default);
+     }
+-    int status = uv_db_get(th->db, strdup(info->key), NULL, storage_cb, handle);
++    int status = uv_db_get(th->db, handle->key, NULL, storage_cb, handle);
+     STORAGE_CHECK_IF(status, "uv_db_get fail");
+ }
+
+@@ -404,25 +403,29 @@ void system_storage_wrap_set(FeatureInstanceHandle feature, AppendData data,
+             info->complete, "fail", handle);
+     }
+
+-    handle->th = th;
++    handle->key = strdup(info->key);
++    if (!handle->key) {
++        return finish_callback(-ENOMEM, feature, info->success, info->fail,
++            info->complete, "Out of memory", handle);
++    }
+     handle->op = STORAGE_OP_SET;
+     handle->success = info->success;
+     handle->fail = info->fail;
+     handle->complete = info->complete;
+-    if (info->value != NULL) {
+-        handle->buf.len = strlen(info->value);
+-        handle->buf.base = (char*)malloc(handle->buf.len + 1);
+-        memcpy(handle->buf.base, info->value, handle->buf.len);
+-        handle->buf.base[handle->buf.len] = '\0';
++    handle->buf.len = strlen(info->value);
++    handle->buf.base = strdup(info->value);
++    if (!handle->buf.base) {
++        return finish_callback(-ENOMEM, feature, info->success, info->fail,
++            info->complete, "Out of memory", handle);
+     }
+
+     int status = 0;
+     // if value is empty,delete key
+     if (strcmp(info->value, "") == 0) {
+         handle->op = STORAGE_OP_SET_TO_DELETE;
+-        status = uv_db_delete(th->db, strdup(info->key), storage_cb, handle);
++        status = uv_db_delete(th->db, handle->key, storage_cb, handle);
+     } else {
+-        status = uv_db_set(th->db, strdup(info->key), &handle->buf, storage_cb, handle);
++        status = uv_db_set(th->db, handle->key, &handle->buf, storage_cb, handle);
+     }
+     STORAGE_CHECK_IF(status, "uv_db_set fail");
+ }
+@@ -440,14 +443,21 @@ void system_storage_wrap_clear(FeatureInstanceHandle feature, AppendData data,
+             "FeatureGetObjectData fail", handle);
+         return;
+     }
+-    int ret = uv_db_close(th->db);
+-    STORAGE_CHECK_IF(ret, "uv_db_close fail");
+-    ret = unlink(th->db_path);
++    int ret = th->db ? uv_db_close(th->db) : 0;
++    th->db = nullptr;
++    if (ret == 0 && unlink(th->db_path) != 0 && errno != ENOENT) {
++        ret = -errno;
++    }
+     FeatureManagerHandle manager = FeatureGetManagerHandleFromInstance(feature);
+-    ret = uv_db_init(FeatureGetUVLoop(manager), &th->db, th->db_path);
+-    STORAGE_CHECK_IF(ret, "uv_db_init fail");
++    int open_ret = uv_db_init(FeatureGetUVLoop(manager), &th->db, th->db_path);
++    if (!open_ret) {
++        InspectHostStorageInit(th->db);
++    }
++    if (!ret) {
++        ret = open_ret;
++    }
+     finish_callback(ret, feature, info->success, info->fail, info->complete,
+-        "succcess", handle);
++        ret ? "Failed to clear storage" : "success", handle);
+ }
+
+ void system_storage_wrap_delete(FeatureInstanceHandle feature, AppendData data,
+@@ -468,13 +478,17 @@ void system_storage_wrap_delete(FeatureInstanceHandle feature, AppendData data,
+             info->complete, "fail", handle);
+     }
+
+-    handle->th = th;
++    handle->key = strdup(info->key);
++    if (!handle->key) {
++        return finish_callback(-ENOMEM, feature, info->success, info->fail,
++            info->complete, "Out of memory", handle);
++    }
+     handle->op = STORAGE_OP_DELETE;
+     handle->success = info->success;
+     handle->fail = info->fail;
+     handle->complete = info->complete;
+
+-    int ret = uv_db_delete(th->db, strdup(info->key), storage_cb, handle);
++    int ret = uv_db_delete(th->db, handle->key, storage_cb, handle);
+     STORAGE_CHECK_IF(ret, "uv_db_delete fail");
+ }
+
+@@ -496,7 +510,6 @@ void system_storage_wrap_key(FeatureInstanceHandle feature, AppendData data,
+             info->complete, "fail", handle);
+     }
+
+-    handle->th = th;
+     handle->op = STORAGE_OP_KEY;
+     handle->success = info->success;
+     handle->fail = info->fail;

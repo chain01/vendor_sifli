@@ -207,7 +207,8 @@ int sf57_lcdc_blit(uint32_t command, const uint16_t *src, unsigned int width,
   int ret;
 
   if (!src || width == 0 || height == 0 || width > 1024 || height > 1024 ||
-      stride < width * 2 || stride > 0x7fff || ((start | stride) & 3) != 0)
+      stride < width * 2 || stride > SF57_LCDC_MAX_STRIDE ||
+      ((start | stride) & 3) != 0)
     {
       return -EINVAL;
     }

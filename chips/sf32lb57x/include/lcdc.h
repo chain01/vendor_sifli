@@ -10,6 +10,8 @@
  * The pixel source and byte stride must be word aligned and DMA accessible.
  */
 
+#define SF57_LCDC_MAX_STRIDE 0x7fffu
+
 int sf57_lcdc_initialize(void);
 void sf57_lcdc_set_single_data(bool single);
 bool sf57_lcdc_is_single_data(void);

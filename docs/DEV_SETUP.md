@@ -135,7 +135,7 @@ done
 
 ## 4. 编译、配置与打包
 
-同步完成后，在第一次 macOS 构建前应用 `patches/build/0001-darwin-tools.patch`。编译独立 `bluetooth` 配置前将 `patches/external/0001-zblue-psa-and-settings.patch` 应用到外层 `external` 仓库。具体命令见[配套补丁](../patches/README.md)。使用上面七个 fork 时，无需在这些 fork 内重复打补丁。
+同步完成后，在第一次 macOS 构建前应用 `patches/build/0001-darwin-tools.patch`。编译独立 `bluetooth` 配置前将 `patches/external/0001-zblue-psa-and-settings.patch` 应用到外层 `external` 仓库。具体命令见[配套补丁](../patches/README.md)。首次构建 `quickapp` 或 `epd-quickapp` 先执行 `vendor/sifli/tools/sf57/apply-quickapp-patches.sh`，macOS 另需准备 Python 环境，见[快应用说明](SF57_QUICKAPP.md)。
 
 交叉编译工具链（`arm-none-eabi-gcc 13.4.0`）已随 `prebuilts/` 自动拉取，无需单独安装。
 
@@ -161,6 +161,8 @@ bash vendor/sifli/boards/sf32lb57x/sf32lb57-lcd_n16r16_qspi/tools/build-images.s
 
 | Profile | 用途 |
 | --- | --- |
+| `quickapp` | LCD 快应用，含 QuickJS、MiSans、触摸计数器、接口自测和媒体示例 |
+| [`epd-quickapp`](SF57_QUICKAPP_MEDIA.md) | 墨水屏快应用，默认运行 HTTP、录音和播放示例，手动刷新，需要 fonttools |
 | `phase2` | LCD 综合验证，含 LVGL/EPIC、TF、Wi-Fi 和 ACPU |
 | `epd` | 墨水屏、双麦和扬声器、四线 TF、Wi-Fi 和 ACPU。烧录前确认 VCOM 与屏签一致 |
 | `epic` | **推荐图形配置**：4 线 QSPI + CO5300 零拷贝直刷 + `lv_draw_epic`（LVGL Benchmark 73 FPS） |

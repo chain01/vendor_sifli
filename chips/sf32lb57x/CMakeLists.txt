@@ -93,7 +93,7 @@ if(CONFIG_SF57_GPDMA)
   list(APPEND SRCS sf57_dma.c)
 endif()
 
-if(CONFIG_SF57_EPD_AUDIO)
+if(CONFIG_SF57_EPD_AUDIO OR CONFIG_SF57_LCD_AUDIO)
   list(APPEND SRCS sf57_audio.c sf57_dac.c sf57_pdm.c)
 endif()
 

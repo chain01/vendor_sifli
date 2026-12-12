@@ -1,0 +1,4 @@
+mount -t tmpfs /tmp
+kvdbd &
+@qa_test_server@
+vapp "hap://app/@qa_pkg@" &

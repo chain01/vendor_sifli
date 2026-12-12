@@ -55,11 +55,22 @@ if(CONFIG_SF57_SDCARD AND CONFIG_FS_FAT)
     SRCS ${SF57_TF_APPS}/tfctl.c ${SF57_TF_APPS}/tfbench.c)
 endif()
 
+if(CONFIG_QUICKAPP AND CONFIG_SF57_BOARD_EPD)
+  target_sources(lvgl PRIVATE boards/sf32lb57x/sf32lb57-lcd_n16r16_qspi/apps/sf57_qa_epd.c)
+endif()
+
+if(CONFIG_QUICKAPP AND CONFIG_SF57_WIFI_AIC)
+  nuttx_add_application(NAME qaloop STACKSIZE 4096
+    SRCS boards/sf32lb57x/sf32lb57-lcd_n16r16_qspi/apps/qaloop.c)
+endif()
+
+if(CONFIG_SF57_LCD_AUDIO OR CONFIG_SF57_EPD_AUDIO)
+  nuttx_add_application(NAME audioctl STACKSIZE 6144
+    SRCS boards/sf32lb57x/sf32lb57-lcd_n16r16_qspi/apps/audioctl.c)
+endif()
+
 if(CONFIG_SF57_BOARD_EPD)
   set(SF57_EPD_APPS boards/sf32lb57x/sf32lb57-lcd_n16r16_qspi/apps)
-  if(CONFIG_SF57_EPD_AUDIO)
-    nuttx_add_application(NAME audioctl STACKSIZE 6144 SRCS ${SF57_EPD_APPS}/audioctl.c)
-  endif()
   if(CONFIG_SF57_EPD_DISPLAY)
     nuttx_add_application(NAME epdctl STACKSIZE 4096 SRCS ${SF57_EPD_APPS}/epdctl.c)
   endif()

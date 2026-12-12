@@ -49,8 +49,13 @@
 #define PDM_RCC_RSTR1       (SF57_RCC + 0x00)
 #define PDM_RCC_ECR1        (SF57_RCC + 0x18)
 #define PDM_RCC_PDM1        (1u << 25)
-#define PDM_CLK_PIN         55u
-#define PDM_DATA_PIN        56u
+#ifdef CONFIG_SF57_LCD_AUDIO
+#  define PDM_CLK_PIN       56u
+#  define PDM_DATA_PIN      55u
+#else
+#  define PDM_CLK_PIN       55u
+#  define PDM_DATA_PIN      56u
+#endif
 #define PDM_CLK_FUNC        151u
 #define PDM_DATA_FUNC       153u
 #define PDM_GAIN_12DB       ((12u + 15u) * 2u) /* -15 dB + 0.5 dB/step */
