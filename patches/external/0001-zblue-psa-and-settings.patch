@@ -1,0 +1,43 @@
+diff --git a/zblue/CMakeLists.default.txt b/zblue/CMakeLists.default.txt
+index c33a4f8f272b2b7182f83fbba73235b36b1c6470..664dc0872ec8ef7a1333e624be426adc3b495c55 100644
+--- a/zblue/CMakeLists.default.txt
++++ b/zblue/CMakeLists.default.txt
+@@ -25,6 +25,12 @@ if(CONFIG_BT)
+   set(HOSTDIR ${BTDIR}/host)
+   set(CLASSICDIR ${HOSTDIR}/classic)
+
++  # Newer zblue trees have removed the TinyCrypt backend entirely.
++  set(ZBLUE_USE_PSA ${CONFIG_BT_USE_PSA_API})
++  if(EXISTS "${HOSTDIR}/crypto_psa.c" AND NOT EXISTS "${HOSTDIR}/crypto_tc.c")
++    set(ZBLUE_USE_PSA ON)
++  endif()
++
+   set(CFLAGS)
+   set(INCDIR)
+   set(CSRCS)
+@@ -109,7 +115,7 @@ if(CONFIG_BT)
+         list(APPEND CSRCS ${HOSTDIR}/scan.c)
+       endif()
+
+-      if(CONFIG_BT_USE_PSA_API)
++      if(ZBLUE_USE_PSA)
+         if(CONFIG_BT_HOST_CRYPTO)
+           list(APPEND CSRCS ${HOSTDIR}/crypto_psa.c)
+         endif()
+@@ -732,7 +738,7 @@ if(CONFIG_BT)
+   if(CONFIG_BT_CRYPTO)
+     list(APPEND CSRCS ${BTDIR}/crypto/bt_crypto.c)
+
+-    if(CONFIG_BT_USE_PSA_API)
++    if(ZBLUE_USE_PSA)
+       list(APPEND CSRCS ${BTDIR}/crypto/bt_crypto_psa.c)
+     else()
+       list(APPEND CSRCS ${BTDIR}/crypto/bt_crypto_tc.c)
+@@ -886,6 +892,7 @@ if(CONFIG_BT)
+     ${ZBLUE_DIR}/subsys/bluetooth
+     ${ZBLUE_DIR}/subsys/bluetooth/host
+     ${ZBLUE_DIR}/subsys/settings/include
++    ${ZBLUE_DIR}/subsys/settings/include/settings
+   )
+
+   target_link_libraries(zblue PRIVATE zblue_headers)

@@ -2,6 +2,20 @@
 
 This repository provides self-contained SiFli SoC, shared peripheral/module drivers, LVGL GPU draw unit, and board support packages for openvela using NuttX `CONFIG_ARCH_CHIP_CUSTOM` and `CONFIG_ARCH_BOARD_CUSTOM` — keeping `nuttx/` free of chip-specific code.
 
+## SF32LB57x board profiles
+
+| Profile | Board | Main features |
+| --- | --- | --- |
+| `phase2` | SF32LB57 LCD N16R16 QSPI | CO5300, LVGL/EPIC, touch and keys, SDMMC1 TF, SDMMC2 Wi-Fi, SPI2 and ADB |
+| `epd` | SF32LB57 DevKit-EPD V1.1 | 684 × 1216 E0470A03, front light, touch and keys, four-bit SDMMC2 TF, SDMMC1 Wi-Fi, dual microphones and speaker |
+
+Both profiles include UART DMA, ADC, RTC alarms, watchdogs, PWM, capture,
+quadrature decoding, ACPU mailbox RPMsg, HASH, CRC, JPEGD and eZip. See the
+[board guide and test results](docs/SF57_BOARDS.md), [host tools](tools/sf57/README.md)
+and [source notices](docs/SF57_NOTICES.md). Verify the panel label before
+refreshing an EPD. The sample configuration uses −1.50 V. Use separate build
+directories and flash only the matching board layout.
+
 ## Directory Layout (SF32LB57x)
 
 ```text
@@ -34,7 +48,7 @@ vendor/sifli/
             ├── apps/                    # Board tools (memspeed, cpuclk, busread, periph, wifictl, lcdtest, epictl)
             ├── amp/                     # ACPU worker + mailbox host benchmark
             ├── tools/                   # build-images.sh & pack.py
-            └── configs/                 # nsh, peripherals, xts, rtc, perf-o3, amp-*, usbtest, adb, wifi, bluetooth, display, epic
+            └── configs/                 # nsh, peripherals, xts, rtc, perf-o3, amp-*, usbtest, adb, wifi, bluetooth, display, epic, phase2, epd
 ```
 
 ## Peripheral Configuration (`menuconfig`)
@@ -56,10 +70,10 @@ Available configurable subsystems:
 - **SPI Master Interfaces**: `SPI1`, `SPI2` (independent `/dev/spi1`..`/dev/spi2`, configurable FreeIO CLK/MOSI/MISO/CS pins and optional per-bus GPDMA acceleration).
 - **Display & Graphics**: `LCDC1` (48 MHz 4-line QSPI with safe J3 21-22 jumper probe fallback), `EPIC` (2.5D GPU with zero-copy in-place SRAM compositing, EOF IRQ, and VL rotation/scaling).
 - **GPIO and DMA**: `GPIO1` (PA00..PA57), `GPDMA1` (8 channels).
-- **Storage and Connectivity**: `SDMMC1` (TF/SD card), `SDMMC2` (SDIO Wi-Fi host transport), `USBDEV` (Mentor MUSB FS), `BLUETOOTH` (on-chip LCPU HCI).
+- **Storage and Connectivity**: `SDMMC1` and `SDMMC2` (TF and SDIO Wi-Fi, assigned by board profile), `USBDEV` (Mentor MUSB FS), `BLUETOOTH` (on-chip LCPU HCI).
 - **Timers, Watchdog, RTC and Security**: `RTC` (AON), `LPTIM1` oneshot, `IWDT`, `TRNG`, `AES`.
 
-## Wi-Fi (AIC8800 over SDMMC2)
+## Wi-Fi (AIC8800 over SDIO)
 
 Built with the `wifi` profile (`4-bit @ 48 MHz` SDIO DMA, 32 KB transfer buffer, pre-allocated zero-malloc TX pool, 1000 Hz tick, TCP SACK/OOO/Window Scale):
 
@@ -113,9 +127,9 @@ Diagnostic commands at NSH:
 
 ## Setting Up on Another Machine
 
-All 7 modified repositories are forked under `https://github.com/chain01` on branch `feat/sf32lb57-vendor-arch`:
+The seven companion forks are under `https://github.com/chain01` on branch `feat/sf32lb57-vendor-arch`:
 - Use [manifests/sf32lb57-local-manifest.xml](manifests/sf32lb57-local-manifest.xml) with `repo` (`repo sync`) to check out all 7 forks automatically, or follow the full step-by-step guide in [docs/DEV_SETUP.md](docs/DEV_SETUP.md).
-- Equivalent standalone git patches are also kept in [patches/README.md](patches/README.md).
+- The outer `external` and `build` projects still track upstream. For the Bluetooth profile and macOS builds, apply the relevant [additional patches](patches/README.md).
 
 ## Build & Pack
 
@@ -125,6 +139,6 @@ bash vendor/sifli/boards/sf32lb57x/sf32lb57-lcd_n16r16_qspi/tools/build-images.s
      /home/ubuntu/openvela/cmake_out/sf57-epic epic
 ```
 
-Supported profiles: `nsh`, `nsh-sram`, `peripherals`, `xts`, `rtc`, `perf-o3`, `amp-os`, `amp-o3`, `usbtest`, `adb`, `wifi`, `bluetooth`, `display`, `epic`.
+Supported profiles: `nsh`, `nsh-sram`, `peripherals`, `xts`, `rtc`, `perf-o3`, `amp-os`, `amp-o3`, `usbtest`, `adb`, `wifi`, `bluetooth`, `display`, `epic`, `phase2`, `epd`.
 
 Outputs in `<out>/images/`: `ftab.bin`, `stage2.bin`, `hcpu.bin`, `images.json`.

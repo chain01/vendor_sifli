@@ -10,15 +10,15 @@
 
 | 仓库（GitHub） | 本地路径 | 必要性 | 核心改动说明 |
 | --- | --- | --- | --- |
-| [`chain01/vendor_sifli`](https://github.com/chain01/vendor_sifli/tree/feat/sf32lb57-vendor-arch) | `vendor/sifli` | **核心必选** | SF32LB57x 芯片驱动、多实例外设 + menuconfig、AIC8800 Wi-Fi、板载蓝牙 HCI/RF、4 线 QSPI CO5300 显示驱动、EPIC 2.5D GPU + 标准 LVGL v9 `lv_draw_epic`、全部 14 个板级配置与测试工具 |
-| [`chain01/nuttx`](https://github.com/chain01/nuttx/tree/feat/sf32lb57-vendor-arch) | `nuttx` | **核心必选** | 仅包含 3 处通用修复：`CMakeLists.txt` 链接脚本依赖、`spi_transfer.c` 锁错误返回、`arch_timer.c` 跨秒原子性与空指针保护（不含任何 SF32 芯片代码） |
-| [`chain01/apps_graphics_lvgl`](https://github.com/chain01/apps_graphics_lvgl/tree/feat/sf32lb57-vendor-arch) | `apps/graphics/lvgl/lvgl` | **`display` / `epic` 必选** | 标准 `CONFIG_LV_USE_DRAW_EPIC` 接入钩子（`Kconfig`、`lv_conf_internal.h`、`lv_init.c`）+ `lv_nuttx_lcd.c` 异步双缓冲刷屏与静态 SRAM partial buffer |
+| [`chain01/vendor_sifli`](https://github.com/chain01/vendor_sifli/tree/feat/sf32lb57-vendor-arch) | `vendor/sifli` | **核心必选** | SF32LB57x 芯片驱动、多实例外设 + menuconfig、AIC8800 Wi-Fi、板载蓝牙 HCI/RF、4 线 QSPI CO5300 显示驱动、EPIC 2.5D GPU + 标准 LVGL v9 `lv_draw_epic`、LCD 与 EPD 共 16 个板级配置与测试工具 |
+| [`chain01/nuttx`](https://github.com/chain01/nuttx/tree/feat/sf32lb57-vendor-arch) | `nuttx` | **核心必选** | 包含构建、SD 高速模式、音频生命周期、RTC、oneshot、网络校验和，以及原有 SPI 和定时器修复 |
+| [`chain01/apps_graphics_lvgl`](https://github.com/chain01/apps_graphics_lvgl/tree/feat/sf32lb57-vendor-arch) | `apps/graphics/lvgl/lvgl` | **`display` / `epic` 必选** | 标准 `CONFIG_LV_USE_DRAW_EPIC` 接入钩子（`Kconfig`、`lv_conf_internal.h`、`lv_init.c`）+ `lv_nuttx_lcd.c` 异步双缓冲刷屏、静态 SRAM partial buffer 和面板健康检查 |
 | [`chain01/external_zblue`](https://github.com/chain01/external_zblue/tree/feat/sf32lb57-vendor-arch) | `external/zblue/zblue` | 仅 `bluetooth` 需要 | Section 定义、ATT、Classic AVRCP/L2CAP/SDP 兼容性修复 |
 | [`chain01/frameworks_bluetooth`](https://github.com/chain01/frameworks_bluetooth/tree/feat/sf32lb57-vendor-arch) | `frameworks/connectivity/bluetooth` | 仅 `bluetooth` 需要 | IPC socket 客户端、Zephyr SAL GATTS、SPP 工具修复 |
 | [`chain01/nuttx-apps`](https://github.com/chain01/nuttx-apps/tree/feat/sf32lb57-vendor-arch) | `apps` | 仅 `xts` / `usbtest` 需要 | `drivertest` 的 `CONFIG_TESTING_DRIVER_GPIO` 宏保护 + `examples/usbrx` |
 | [`chain01/apps_benchmarks_coremark`](https://github.com/chain01/apps_benchmarks_coremark/tree/feat/sf32lb57-vendor-arch) | `apps/benchmarks/coremark/coremark` | 仅 CoreMark 跑分需要 | 恢复 EEMBC list 校验和 |
 
-> 其余 240+ 个 OpenVela 仓库完全保持官方上游不变。`vendor/sifli/patches/` 下同时保留了 6 份等价的独立 `.patch` 文件作为备份。
+> 本次双板验证使用 openvela 的 `trunk` 清单。`build` 与外层 `external` 使用官方上游，macOS 和蓝牙的附加步骤见[配套补丁](../patches/README.md)。板型选择和验证方法见[双板指南](SF57_BOARDS.md)。
 
 ---
 
@@ -72,14 +72,14 @@ gh auth setup-git
 
 ### 方式 A（推荐）：`repo` + `local_manifest` 一键拉齐全部仓库
 
-利用官方 Gitee 镜像高速拉取 240+ 个未修改仓库，仅将上述 7 个仓库通过 `local_manifests` 自动替换为 `chain01` 的 GitHub fork 分支：
+利用官方 Gitee 镜像同步上游仓库，仅将上述 7 个仓库通过 `local_manifests` 自动替换为 `chain01` 的 GitHub fork 分支：
 
 ```bash
 mkdir -p ~/openvela && cd ~/openvela
 
 # 1. 初始化官方 openvela manifest（如在海外可直接把 gitee.com 换为 github.com）
 export REPO_URL=https://mirrors.tuna.tsinghua.edu.cn/git/git-repo/
-repo init -u https://gitee.com/open-vela/manifests.git -b dev -m openvela.xml \
+repo init -u https://gitee.com/open-vela/manifests.git -b trunk -m openvela.xml \
           --repo-url="$REPO_URL" --git-lfs --no-repo-verify
 
 # 2. 放入 SF32LB57 local_manifest（自动接管 7 个 fork 仓库到 feat/sf32lb57-vendor-arch）
@@ -135,6 +135,8 @@ done
 
 ## 4. 编译、配置与打包
 
+同步完成后，在第一次 macOS 构建前应用 `patches/build/0001-darwin-tools.patch`。编译独立 `bluetooth` 配置前将 `patches/external/0001-zblue-psa-and-settings.patch` 应用到外层 `external` 仓库。具体命令见[配套补丁](../patches/README.md)。使用上面七个 fork 时，无需在这些 fork 内重复打补丁。
+
 交叉编译工具链（`arm-none-eabi-gcc 13.4.0`）已随 `prebuilts/` 自动拉取，无需单独安装。
 
 ### 4.1 一键编译并打包烧录镜像
@@ -155,10 +157,12 @@ bash vendor/sifli/boards/sf32lb57x/sf32lb57-lcd_n16r16_qspi/tools/build-images.s
 
 ### 4.2 支持的全部板级配置（Profile）
 
-将上述命令最后的 `epic` 替换为以下任意配置即可：
+切换配置时同时替换输出目录中的 `sf57-epic` 和最后的 `epic` 参数。每个配置使用单独的目录。
 
 | Profile | 用途 |
 | --- | --- |
+| `phase2` | LCD 综合验证，含 LVGL/EPIC、TF、Wi-Fi 和 ACPU |
+| `epd` | 墨水屏、双麦和扬声器、四线 TF、Wi-Fi 和 ACPU。烧录前确认 VCOM 与屏签一致 |
 | `epic` | **推荐图形配置**：4 线 QSPI + CO5300 零拷贝直刷 + `lv_draw_epic`（LVGL Benchmark 73 FPS） |
 | `display` | 基础显示配置：CO5300 4 线 QSPI + 阴影缓冲 + LVGL Widgets（不启用 EPIC） |
 | `wifi` | AIC8800 SDIO Wi-Fi（4-bit 48 MHz + 零拷贝 TX + `wifictl`） |

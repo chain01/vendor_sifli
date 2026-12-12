@@ -1,0 +1,201 @@
+#!/usr/bin/env bash
+# SF32LB57-LCD and SF32LB57-EPD in an openvela checkout.
+set -euo pipefail
+root=$(cd "$(dirname "$0")" && pwd -P)
+src=$(cd "$root/../../../.." && pwd -P)
+board=vendor/sifli/boards/sf32lb57x/sf32lb57-lcd_n16r16_qspi
+profile=${2:-epic}
+logs="$root/logs"
+cache="$root/.cache"
+port=${PORT:-}
+case "${1:-help}" in
+    backup|flash|test|bench|uart|console)
+        [[ $port =~ [^[:space:]] ]] || { echo "请用 PORT 显式指定目标板的调试串口" >&2; exit 2; }
+        [[ -c $port ]] || { echo "串口不存在 $port" >&2; exit 1; }
+        ;;
+esac
+
+# Resolve the caller's tool before changing directories or prepending Homebrew.
+sftool_path=$(type -P sftool || true)
+if [[ -n $sftool_path && $sftool_path != /* ]]; then sftool_path="$PWD/$sftool_path"; fi
+host=$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m | sed 's/^arm64$/aarch64/')
+if [[ $host == darwin-* ]]; then
+    prefix=${HOMEBREW_PREFIX:-/opt/homebrew}
+    export PATH="$prefix/opt/gnu-sed/libexec/gnubin:$prefix/opt/coreutils/libexec/gnubin:$prefix/opt/python@3.12/libexec/bin:$prefix/bin:$PATH"
+    if [[ -n ${VIRTUAL_ENV:-} ]]; then export PATH="$VIRTUAL_ENV/bin:$PATH"; fi
+fi
+export PATH="$src/prebuilts/gcc/$host/arm-none-eabi/bin:$PATH"
+export CCACHE_DIR="${CCACHE_DIR:-$cache/ccache}"
+mkdir -p "$logs" "$cache"
+cd "$src"
+if [[ ! $profile =~ ^[a-z0-9-]+$ || ! -f "$board/configs/$profile/defconfig" ]]; then
+    echo "未找到板级配置 $profile" >&2
+    exit 2
+fi
+out="$src/cmake_out/sf57-$profile"
+images="$out/images"
+
+verify_images() (
+    grep -qx 'CONFIG_ARCH_CHIP_SF32LB57X=y' "$out/.config"
+    local opt layout=lcd
+    if [[ $profile == epd ]]; then
+        layout=epd
+        grep -qx 'CONFIG_ARCH_BOARD_CUSTOM_NAME="sf32lb57-epd-gyd7n6"' "$out/.config"
+        for opt in SF57_BOARD_EPD SF57_EPD_DISPLAY VIDEO_FB FB_UPDATE SF57_EPD_INPUT SF57_WIFI_AIC SF57_SDCARD MMCSD_SDIO FS_FAT USBADB \
+                   AUDIO AUDIO_FORMAT_PCM AUDIO_DRIVER_SPECIFIC_BUFFERS SF57_EPD_AUDIO; do
+            grep -qx "CONFIG_${opt}=y" "$out/.config" || { echo "epd missing $opt" >&2; exit 1; }
+        done
+        for opt in SF57_BOARD_IO SF57_BOARD_DISPLAY SF57_BOARD_INPUT SF57_AW9523 SF57_CO5300 SF57_SDMMC2 SDIO_WIDTH_D1_ONLY SF57_SPI2 USART1_IFLOWCONTROL USART1_OFLOWCONTROL; do
+            if grep -qx "CONFIG_${opt}=y" "$out/.config"; then echo "epd conflicts with $opt" >&2; exit 1; fi
+        done
+        for opt in SF57_I2C1_SCL_PIN=20 SF57_I2C1_SDA_PIN=21 SF57_I2C2_SCL_PIN=4 SF57_I2C2_SDA_PIN=3 SF57_SDCARD_CLK_PIN=47 SF57_SDCARD_CMD_PIN=48 SF57_SDCARD_D0_PIN=49 \
+                   SF57_SDCARD_FREQ=24000000 SF57_GPDMA=y MMCSD_CHECK_READY_STATUS_WITHOUT_SLEEP=y; do
+            grep -qx "CONFIG_$opt" "$out/.config" || { echo "epd requires $opt" >&2; exit 1; }
+        done
+        grep -Eq '^CONFIG_MMCSD_MULTIBLOCK_LIMIT=(32|64)$' "$out/.config" || {
+            echo "EPD 需要 32 或 64 块 DMA，请检查旧构建缓存" >&2; exit 1;
+        }
+        if grep -qx 'CONFIG_SF57_SDCARD_HIGHSPEED=y' "$out/.config"; then
+            grep -qx 'CONFIG_MMCSD_SD_HIGHSPEED=y' "$out/.config"
+        fi
+        for opt in epdctl_main epdinput_main tfctl_main sf57_tcon_frame sf57_epd_wifi_power \
+                   audioctl_main audio_register sf57_audio_initialize sf57_dac_prepare sf57_pdm_prepare; do
+            grep -q " T $opt$" "$out/System.map" || { echo "epd missing symbol $opt" >&2; exit 1; }
+        done
+        grep '^CONFIG_SF57_EPD_VCOM_MV=' "$out/.config"
+    else
+        grep -qx 'CONFIG_ARCH_BOARD_CUSTOM_NAME="sf32lb57-lcd_n16r16_qspi"' "$out/.config"
+    fi
+    if [[ $profile == epic || $profile == phase2 ]]; then
+        grep -qx 'CONFIG_LV_USE_DRAW_EPIC=y' "$out/.config"
+    fi
+    if [[ $profile == phase2 ]]; then
+        for opt in SPI_DRIVER=y SF57_SPI2=y SF57_SPI2_DMA=y SF57_SPI2_CLK_PIN=52 SF57_SPI2_DIO_PIN=53 SF57_SPI2_DI_PIN=54 SF57_SPI2_CS_PIN=51; do
+            grep -qx "CONFIG_$opt" "$out/.config" || { echo "phase2 requires $opt" >&2; exit 1; }
+        done
+        for opt in SF57_BOARD_INPUT SF57_SDCARD MMCSD_SDIO FS_FAT SF57_WIFI_AIC USBADB ADBD_FILE_SERVICE ADBD_SHELL_SERVICE; do
+            grep -qx "CONFIG_${opt}=y" "$out/.config" || { echo "phase2 missing $opt" >&2; exit 1; }
+        done
+        grep -qx 'CONFIG_MMCSD_MULTIBLOCK_LIMIT=32' "$out/.config"
+        grep -qx 'CONFIG_SF57_SDCARD_FREQ=24000000' "$out/.config"
+        grep -qx 'CONFIG_SF57_GPDMA=y' "$out/.config"
+        grep -qx 'CONFIG_MMCSD_CHECK_READY_STATUS_WITHOUT_SLEEP=y' "$out/.config"
+        grep -qx 'CONFIG_SF57_I2C1_DNF=3' "$out/.config"
+        if grep -qx 'CONFIG_MMCSD_READONLY=y' "$out/.config"; then exit 1; fi
+    fi
+    if [[ $profile == phase2 || $profile == epd ]]; then
+        for opt in SF57_GPADC SF57_TSEN SF57_WDT SF57_WDT1 RTC_DRIVER RTC_ALARM BOARDCTL_RESET_CAUSE SF57_SOC_DIAG \
+                   SF57_UART_DMA SF57_BUSCTL I2C_RESET SF57_TIMER SF57_PWM SF57_CAPTURE SF57_QENCODER SF57_TIMER_DIAG \
+                   SF57_ACPU RPMSG_PORT SF57_ACCEL SF57_ACCEL_DIAG; do
+            grep -qx "CONFIG_${opt}=y" "$out/.config" || { echo "$profile missing $opt" >&2; exit 1; }
+        done
+        grep -qx 'CONFIG_RTC_NALARMS=1' "$out/.config"
+        if grep -qx 'CONFIG_WATCHDOG_AUTOMONITOR=y' "$out/.config"; then exit 1; fi
+        for opt in socctl_main sf57_adc_initialize sf57_tsen_initialize sf57_rtc_initialize sf57_wdt_initialize sf57_wdt1_initialize \
+                   busctl_main timerctl_main sf57_timer_initialize acpuctl_main sf57_acpu_start sf57_acpu_stop \
+                   accelctl_main sf57_hash sf57_crc sf57_decode sf57_lz4; do
+            grep -q " T $opt$" "$out/System.map" || { echo "$profile missing symbol $opt" >&2; exit 1; }
+        done
+    fi
+    local temp name
+    temp=$(mktemp -d "$cache/check.XXXXXX")
+    trap 'rm -rf -- "$temp"' EXIT
+    arm-none-eabi-objcopy -O binary "$out/nuttx" "$temp/hcpu.bin"
+    arm-none-eabi-objcopy -O binary "$out/stage2.elf" "$temp/stage2.bin"
+    python3 "$board/tools/pack.py" --board "$layout" "$temp/stage2.bin" "$temp/hcpu.bin" "$temp/images"
+    for name in hcpu.bin stage2.bin ftab.bin images.json; do
+        cmp "$images/$name" "$temp/images/$name"
+    done
+    arm-none-eabi-size "$out/nuttx" "$out/stage2.elf"
+    cat "$images/images.json"
+    echo "PASS  SF32LB57 $profile 镜像校验"
+)
+
+install_sftool() (
+    [[ $host == darwin-aarch64 ]] || { echo "请将适合 $host 的 sftool 加入 PATH" >&2; exit 1; }
+    cd "$cache"
+    curl -fsSL --retry 2 -o sftool.tar.xz \
+        https://github.com/OpenSiFli/sftool/releases/download/0.2.8/sftool-0.2.8-aarch64-apple-darwin.tar.xz
+    echo '3047f380776fd68b45dbe71eae001c25f65552979717e703e79ec8d08a05202a  sftool.tar.xz' | shasum -a 256 -c -
+    tar -xf sftool.tar.xz sftool
+)
+
+run_sftool() {
+    local tool=${sftool_path:-$cache/sftool}
+    if [[ ! -x "$tool" ]]; then
+        echo "请将 sftool 加入 PATH，或在 Apple Silicon 上运行 $0 tools" >&2
+        return 1
+    fi
+    "$tool" "$@"
+}
+
+case "${1:-help}" in
+    build)
+        bash "$board/tools/build-images.sh" "$out" "$profile" 2>&1 | tee "$logs/$profile-build.log"
+        if [[ $profile == epic && ! -e compile_commands.json && ! -L compile_commands.json ]]; then
+            ln -s cmake_out/sf57-epic/compile_commands.json compile_commands.json
+        fi
+        verify_images | tee "$logs/$profile-verify.log"
+        ;;
+    menuconfig) exec ./build.sh "./$board/configs/$profile" --cmake -b "$out" menuconfig ;;
+    verify) verify_images | tee "$logs/$profile-verify.log" ;;
+    hostcheck)
+        rc=0
+        for t in accel acpu bus timer tsen adc rtc_alarm wdt1 regression input epd epd_pack \
+                 tcon audio audioctl dma_cyclic sd sd_dma sd_hs wifi; do
+            if python3 -B "$root/tests/sf57_$t.py" >"$logs/host-$t.log" 2>&1; then
+                echo "PASS $t"
+            else
+                tail -n 12 "$logs/host-$t.log" >&2
+                echo "FAIL $t" >&2
+                rc=1
+            fi
+        done
+        exit "$rc"
+        ;;
+    tools)
+        if [[ -z $sftool_path && ! -x "$cache/sftool" ]]; then install_sftool; fi
+        run_sftool --version
+        ;;
+    backup)
+        backup=$(mktemp -d "$logs/$profile-nor-$(date +%Y%m%d-%H%M%S).XXXXXX")
+        run_sftool -c SF32LB57 -m nor -p "$port" -b 2000000 read_flash \
+            "$backup/nor.part@0x12000000:0x1000000" 2>&1 | tee "$backup/read.log"
+        [[ $(wc -c < "$backup/nor.part") -eq 16777216 ]] || { echo "NOR 备份长度错误" >&2; exit 1; }
+        (cd "$backup" && mv nor.part nor.bin && shasum -a 256 nor.bin > nor.bin.sha256)
+        echo "PASS  16 MiB NOR 已保存到 $backup"
+        ;;
+    flash)
+        verify_images
+        run_sftool -c SF32LB57 -m nor -p "$port" -b 2000000 write_flash --verify \
+            "$images/hcpu.bin@0x12020000" "$images/stage2.bin@0x12010000" \
+            "$images/ftab.bin@0x12000000" 2>&1 | tee "$logs/$profile-flash.log"
+        echo "PASS  SF32LB57 $profile 写入和校验成功 ($port)" | tee -a "$logs/$profile-flash.log"
+        ;;
+    bench)
+        if [[ $profile != epd && $profile != phase2 ]] || (( $# > 4 )); then
+            echo "用法  PORT=… $0 bench {epd|phase2} [MiB 1..4] [轮数 1..20]" >&2
+            exit 2
+        fi
+        verify_images
+        python3 -B -u "$root/tests/sf57_tf_bench.py" "$images/hcpu.bin" "$profile" \
+            "${3:-2}" "${4:-3}" 2>&1 | tee "$logs/$profile-bench.log"
+        ;;
+    uart)
+        if [[ $profile != epd && $profile != phase2 ]] || (( $# > 3 )); then
+            echo "用法  PORT=… $0 uart {epd|phase2} [轮数 1..20]" >&2
+            exit 2
+        fi
+        verify_images
+        python3 -B -u "$root/tests/sf57_bus_uart.py" "$images/hcpu.bin" \
+            --rounds "${3:-3}" 2>&1 | tee "$logs/$profile-uart.log"
+        ;;
+    test)
+        [[ $profile == epic || $profile == phase2 || $profile == epd ]] || { echo '自动测试适用于 epic、phase2 或 epd 配置' >&2; exit 2; }
+        verify_images
+        python3 -B -u "$root/sf57_test.py" "$images/hcpu.bin" "$profile" 2>&1 | tee "$logs/$profile-test.log"
+        ;;
+    console) exec python3 -m serial.tools.miniterm "$port" 1000000 --eol CR --rts 0 --dtr 0 ;;
+    *) echo "用法  $0 {build|menuconfig|verify|backup|flash|test|bench|uart|console} [epic|phase2|epd|…]  或  $0 {hostcheck|tools}" >&2
+       [[ ${1:-help} == help || $1 == --help ]] ;;
+esac

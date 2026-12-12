@@ -1,0 +1,533 @@
+diff --git a/audio/audio.c b/audio/audio.c
+index 35e1344a92e8da4a000326b5db499817e237d515..f635c2e071f1eb1a94203c85ad84690fb6e6ddfd 100644
+--- a/audio/audio.c
++++ b/audio/audio.c
+@@ -97,6 +97,7 @@ struct audio_upperhalf_s
+   struct audio_status_s        *status;  /* lowerhalf driver status */
+   struct file                  file;     /* dump file */
+   bool                         dump;     /* dump started */
++  bool                         completed; /* COMPLETE for this stream */
+ };
+
+ /****************************************************************************
+@@ -254,6 +255,17 @@ static int audio_close(FAR struct file *filep)
+       upper->head = priv->flink;
+     }
+
++  /* The open list is stable under upper->lock. A lower half may need
++   * to wait for a DMA worker that calls back into the upper half while
++   * shutting down. Do not hold the callback spinlock across that wait.
++   */
++
++  spin_unlock_irqrestore(&upper->spinlock, flags);
++  if (priv->usermq != NULL)
++    {
++      file_put(priv->usermq);
++    }
++
+   kmm_free(priv);
+
+   /*  If the reference head decrement to NULL,
+@@ -274,8 +286,6 @@ static int audio_close(FAR struct file *filep)
+       upper->status = NULL;
+     }
+
+-  spin_unlock_irqrestore(&upper->spinlock, flags);
+-
+   ret = OK;
+   nxmutex_unlock(&upper->lock);
+
+@@ -352,6 +362,20 @@ static inline void audio_setstate(FAR struct audio_upperhalf_s *upper,
+   irqstate_t flags;
+
+   flags = spin_lock_irqsave(&upper->spinlock);
++  /* A finite stream may deliver COMPLETE before the client calls STOP.
++   * In that case there is no second callback to finish draining. Keep
++   * calling the driver's stop method so it can reclaim its worker.
++   */
++
++  if (state == AUDIO_STATE_PREPARED)
++    {
++      upper->completed = false;
++    }
++  else if (state == AUDIO_STATE_DRAINING && upper->completed)
++    {
++      state = AUDIO_STATE_OPEN;
++    }
++
+   upper->status->state = state;
+   spin_unlock_irqrestore(&upper->spinlock, flags);
+ }
+@@ -1555,6 +1579,7 @@ static inline void audio_complete(FAR struct audio_upperhalf_s *upper,
+   audinfo("Entry\n");
+
+   flags = spin_lock_irqsave(&upper->spinlock);
++  upper->completed = true;
+   if (upper->status && (upper->status->state == AUDIO_STATE_DRAINING))
+     {
+       upper->status->state = AUDIO_STATE_OPEN;
+diff --git a/drivers/mmcsd/Kconfig b/drivers/mmcsd/Kconfig
+index 7ace74ea7ecca02c57328c5eaff1ff05df415fcf..c2402f8da1ecb191c2bc25dd19994878423c1a10 100644
+--- a/drivers/mmcsd/Kconfig
++++ b/drivers/mmcsd/Kconfig
+@@ -132,2 +132,9 @@ if MMCSD_SDIO
+
++config MMCSD_SD_HIGHSPEED
++	bool
++	help
++		Enable SD memory CMD6 High Speed negotiation for hosts that
++		advertise SDIO_CAPS_SD_HS_MODE and implement
++		CLOCK_SD_TRANSFER_4BIT_HS. This keeps 3.3 V signaling.
++
+ config SDIO_MUXBUS
+diff --git a/drivers/mmcsd/mmcsd_sdio.c b/drivers/mmcsd/mmcsd_sdio.c
+index 49023628ea2ee09ef4d2d44d61d3a03d21637028..18e0e97162d9ce7791556c4bf7bc21af003ad9ff 100644
+--- a/drivers/mmcsd/mmcsd_sdio.c
++++ b/drivers/mmcsd/mmcsd_sdio.c
+@@ -1741,7 +1741,12 @@ static ssize_t mmcsd_readmultiple(FAR struct mmcsd_part_s *part,
+   else
+ #endif
+     {
+-      SDIO_RECVSETUP(priv->dev, buffer, nbytes);
++      ret = SDIO_RECVSETUP(priv->dev, buffer, nbytes);
++      if (ret != OK)
++        {
++          SDIO_CANCEL(priv->dev);
++          return ret;
++        }
+     }
+
+ #ifdef CONFIG_MMCSD_MMCSUPPORT
+@@ -1753,6 +1758,7 @@ static ssize_t mmcsd_readmultiple(FAR struct mmcsd_part_s *part,
+       ret = mmcsd_setblockcount(priv, nblocks);
+       if (ret != OK)
+         {
++          SDIO_CANCEL(priv->dev);
+           return ret;
+         }
+     }
+@@ -1776,21 +1782,26 @@ static ssize_t mmcsd_readmultiple(FAR struct mmcsd_part_s *part,
+   if (ret != OK)
+     {
+       ferr("ERROR: CMD18 transfer failed: %d\n", ret);
+-      return ret;
+     }
+
+-  if (IS_SD(priv->type) && !priv->cmd23support)
+-    {
+-      /* Send STOP_TRANSMISSION */
+-
+-      ret = mmcsd_stoptransmission(priv);
++  /* Terminate an open-ended SD read even on data errors. Do not
++   * report a successful read when STOP_TRANSMISSION failed.
++   */
+
+-      if (ret != OK)
++  if (IS_SD(priv->type) && (!priv->cmd23support || ret != OK))
++    {
++      int stop = mmcsd_stoptransmission(priv);
++      if (ret == OK)
+         {
+-          ferr("ERROR: mmcsd_stoptransmission failed: %d\n", ret);
++          ret = stop;
+         }
+     }
+
++  if (ret != OK)
++    {
++      return ret;
++    }
++
+   /* On success, return the number of blocks read */
+
+   return nblocks;
+@@ -2180,7 +2191,18 @@ static ssize_t mmcsd_writemultiple(FAR struct mmcsd_part_s *part,
+   else
+ #endif
+     {
+-      SDIO_SENDSETUP(priv->dev, buffer, nbytes);
++      ret = SDIO_SENDSETUP(priv->dev, buffer, nbytes);
++      if (ret != OK)
++        {
++          SDIO_CANCEL(priv->dev);
++          if (IS_SD(priv->type) &&
++              (priv->caps & SDIO_CAPS_DMABEFOREWRITE) == 0)
++            {
++              mmcsd_stoptransmission(priv);
++            }
++
++          return ret;
++        }
+     }
+
+   /* If Controller needs DMA setup before write then only send CMD25 now. */
+@@ -2215,7 +2237,7 @@ static ssize_t mmcsd_writemultiple(FAR struct mmcsd_part_s *part,
+        */
+     }
+
+-  if (IS_SD(priv->type) && !priv->cmd23support)
++  if (IS_SD(priv->type) && (!priv->cmd23support || evret != OK))
+     {
+       /* Send STOP_TRANSMISSION */
+
+@@ -3683,6 +3705,162 @@ static int mmcsd_multi_iocmd(FAR struct mmcsd_part_s *part,
+ }
+ #endif
+
++#ifdef CONFIG_MMCSD_SD_HIGHSPEED
++/****************************************************************************
++ * Name: mmcsd_sd_highspeed
++ *
++ * Description:
++ *   Check and select SD memory function group 1, function 1. This is
++ *   3.3 V High Speed, not UHS. Leave the remaining groups unchanged.
++ *
++ ****************************************************************************/
++
++static int mmcsd_sd_highspeed(FAR struct mmcsd_state_s *priv,
++                              FAR const uint32_t *scr)
++{
++  static const uint32_t args[] =
++    {
++      0x00fffff1, 0x80fffff1, 0x00fffff1
++    };
++
++  FAR struct sdio_dev_s *dev = priv->dev;
++  uint32_t words[16];
++  FAR uint8_t *status = (FAR uint8_t *)words;
++  sdio_eventset_t events;
++  uint32_t r1;
++  int cancel = OK;
++  int step;
++  int ret;
++
++  /* CSD[95:84] is CCC, bit 10 indicates SWITCH_FUNC. The SCR arrives
++   * in wire order. SD_SPEC 0 (SD 1.0) predates this command.
++   */
++
++  if (!IS_SD(priv->type) || !priv->widebus ||
++      (priv->caps & SDIO_CAPS_SD_HS_MODE) == 0 ||
++      (priv->caps & (SDIO_CAPS_4BIT | SDIO_CAPS_4BIT_ONLY)) == 0 ||
++      (priv->caps & SDIO_CAPS_1BIT_ONLY) != 0 ||
++      (priv->buswidth & MMCSD_SCR_BUSWIDTH_4BIT) == 0 ||
++      (priv->csd[1] & (1u << 30)) == 0 ||
++      (((FAR const uint8_t *)scr)[0] & 15) == 0)
++    {
++      return OK;
++    }
++
++  for (step = 0; step < 3; step++)
++    {
++      if (step == 2)
++        {
++          /* Verify another CRC-checked data transfer at the new rate. */
++
++          SDIO_CLOCK(dev, CLOCK_SD_TRANSFER_4BIT_HS);
++          MMCSD_USLEEP(MMCSD_CLK_DELAY);
++        }
++
++      /* CMD6 always returns 64 bytes, independent of CMD16. */
++
++      memset(words, 0, sizeof(words));
++      SDIO_BLOCKSETUP(dev, sizeof(words), 1);
++      SDIO_WAITENABLE(dev, SDIOWAIT_TRANSFERDONE | SDIOWAIT_TIMEOUT |
++                      SDIOWAIT_ERROR, MMCSD_BLOCK_RDATADELAY);
++      ret = SDIO_RECVSETUP(dev, status, sizeof(words));
++      if (ret == OK)
++        {
++          ret = mmcsd_sendcmdpoll(priv, SD_CMD6, args[step]);
++        }
++
++      if (ret == OK)
++        {
++          ret = SDIO_RECVR1(dev, SD_CMD6, &r1);
++          if (ret == OK &&
++              (r1 & (MMCSD_R1_ERRORMASK | MMCSD_R1_CARDISLOCKED)) != 0)
++            {
++              fwarn("SD CMD6 status: %08" PRIx32 "\n", r1);
++              ret = -EIO;
++            }
++        }
++
++      if (ret == OK)
++        {
++          events = SDIO_EVENTWAIT(dev);
++          if (events != SDIOWAIT_TRANSFERDONE)
++            {
++              ret = (events & SDIOWAIT_TIMEOUT) ? -ETIMEDOUT : -EIO;
++            }
++        }
++
++      if (ret != OK)
++        {
++          cancel = SDIO_CANCEL(dev);
++          break;
++        }
++
++      /* SWITCH_FUNC status is big-endian. Group 1 support is [415:400],
++       * selection [379:376], and busy [287:272] in format version 1.
++       */
++
++      if (!(status[13] & 2) || (status[16] & 15) != 1 ||
++          status[17] > 1 || (status[17] == 1 && (status[29] & 2)))
++        {
++          fwarn("SD CMD6 support=%02x result=%02x version=%02x busy=%02x\n",
++                status[13], status[16], status[17], status[29]);
++          ret = -ENOTSUP;
++          break;
++        }
++    }
++
++  if (step == 2)
++    {
++      SDIO_CLOCK(dev, CLOCK_SD_TRANSFER_4BIT);
++      MMCSD_USLEEP(MMCSD_CLK_DELAY);
++    }
++
++  if (cancel != OK)
++    {
++      return cancel;
++    }
++
++  SDIO_BLOCKSETUP(dev, priv->blocksize, 1);
++  if (step == 3)
++    {
++      priv->mode = EXT_CSD_HS_TIMING_HS;
++      finfo("SD CMD6: High Speed verified\n");
++      return OK;
++    }
++
++  /* Both default and High Speed cards accept the normal clock. Do not
++   * expose a device after an ambiguous switch unless CMD13 confirms it
++   * is selected, error-free and ready to transfer at that clock.
++   */
++
++  fwarn("SD CMD6 step %d failed: %d, using normal clock\n", step, ret);
++  if (!SDIO_PRESENT(dev))
++    {
++      return -ENODEV;
++    }
++
++  ret = mmcsd_sendcmdpoll(priv, MMCSD_CMD13, (uint32_t)priv->rca << 16);
++  if (ret == OK)
++    {
++      ret = SDIO_RECVR1(dev, MMCSD_CMD13, &r1);
++    }
++
++  if (ret != OK)
++    {
++      return ret;
++    }
++
++  if ((r1 & (MMCSD_R1_ERRORMASK | MMCSD_R1_CARDISLOCKED)) != 0 ||
++      !IS_STATE(r1, MMCSD_R1_STATE_TRAN) || !(r1 & MMCSD_R1_READYFORDATA))
++    {
++      ferr("ERROR: SD CMD6 recovery status: %08" PRIx32 "\n", r1);
++      return -EIO;
++    }
++
++  return OK;
++}
++#endif
++
+ /****************************************************************************
+  * Name: mmcsd_sdinitialize
+  *
+@@ -3841,11 +4019,15 @@ static int mmcsd_sdinitialize(FAR struct mmcsd_state_s *priv)
+         }
+     }
+
+-  /* TODO: If wide-bus selected, then send CMD6 to see if the card supports
+-   * high speed mode.  A new SDIO method will be needed to set high speed
+-   * mode.
+-   */
++#ifdef CONFIG_MMCSD_SD_HIGHSPEED
++  /* A previous card in this slot may have used High Speed. */
+
++  priv->mode = EXT_CSD_HS_TIMING_BC;
++  if (ret == OK)
++    {
++      return mmcsd_sd_highspeed(priv, scr);
++    }
++#endif
+   return OK;
+ }
+
+diff --git a/drivers/timers/rtc.c b/drivers/timers/rtc.c
+index cd26dcb2e4b4dd36d654174e2a7ac094d473d716..53e44f7030a7a5d6460747384d746b5bec4f4ffc 100644
+--- a/drivers/timers/rtc.c
++++ b/drivers/timers/rtc.c
+@@ -445,9 +445,13 @@ static int rtc_ioctl(FAR struct file *filep, int cmd, unsigned long arg)
+         struct lower_setalarm_s lowerinfo;
+         int alarmid;
+
+-        DEBUGASSERT(alarminfo != NULL);
++        if (alarminfo == NULL || alarminfo->id >= CONFIG_RTC_NALARMS)
++          {
++            ret = -EINVAL;
++            break;
++          }
++
+         alarmid = alarminfo->id;
+-        DEBUGASSERT(alarmid >= 0 && alarmid < CONFIG_RTC_NALARMS);
+
+         /* Is the alarm active? */
+
+@@ -516,9 +520,13 @@ static int rtc_ioctl(FAR struct file *filep, int cmd, unsigned long arg)
+         struct lower_setrelative_s lowerinfo;
+         int alarmid;
+
+-        DEBUGASSERT(alarminfo != NULL);
++        if (alarminfo == NULL || alarminfo->id >= CONFIG_RTC_NALARMS)
++          {
++            ret = -EINVAL;
++            break;
++          }
++
+         alarmid = alarminfo->id;
+-        DEBUGASSERT(alarmid >= 0 && alarmid < CONFIG_RTC_NALARMS);
+
+         /* Is the alarm active? */
+
+@@ -584,7 +592,11 @@ static int rtc_ioctl(FAR struct file *filep, int cmd, unsigned long arg)
+         FAR struct rtc_alarminfo_s *upperinfo;
+         int alarmid = (int)arg;
+
+-        DEBUGASSERT(alarmid >= 0 && alarmid < CONFIG_RTC_NALARMS);
++        if (arg >= CONFIG_RTC_NALARMS)
++          {
++            ret = -EINVAL;
++            break;
++          }
+
+         upperinfo = &upper->alarminfo[alarmid];
+
+@@ -614,9 +626,13 @@ static int rtc_ioctl(FAR struct file *filep, int cmd, unsigned long arg)
+         struct lower_rdalarm_s lowerinfo;
+         int alarmid;
+
+-        DEBUGASSERT(alarmquery != NULL);
++        if (alarmquery == NULL || alarmquery->id >= CONFIG_RTC_NALARMS)
++          {
++            ret = -EINVAL;
++            break;
++          }
++
+         alarmid = alarmquery->id;
+-        DEBUGASSERT(alarmid >= 0 && alarmid < CONFIG_RTC_NALARMS);
+
+         /* Is the alarm active? */
+
+diff --git a/include/nuttx/net/netdev.h b/include/nuttx/net/netdev.h
+index 9bf0e25d52c22258d31955df892a243b5b0f3038..4298cae9c80f2055fff82738440ade42e7153454 100644
+--- a/include/nuttx/net/netdev.h
++++ b/include/nuttx/net/netdev.h
+@@ -836,6 +836,12 @@ void netdev_carrier_off(FAR struct net_driver_s *dev);
+
+ uint16_t chksum(uint16_t sum, FAR const uint8_t *data, uint16_t len);
+
++#ifdef CONFIG_NET_ARCH_CHKSUM
++/* Incremental update used by the generic IOB walker across odd fragments. */
++uint16_t checksum(uint16_t sum, FAR const uint8_t *data, uint16_t len,
++                  FAR bool *odd);
++#endif
++
+ /****************************************************************************
+  * Name: chksum_iob
+  *
+diff --git a/include/nuttx/sdio.h b/include/nuttx/sdio.h
+index aff35af838ccfbac7f07efbdf8a4e292cefc9107..b42a46c3f39465301ccadca7b749b83836a56163 100644
+--- a/include/nuttx/sdio.h
++++ b/include/nuttx/sdio.h
+@@ -299,6 +299,7 @@
+ #define MMC_CMD5        (MMC_CMDIDX5   |MMCSD_R1B_RESPONSE|MMCSD_NODATAXFR)
+ #define SDIO_CMD5       (SDIO_CMDIDX5  |MMCSD_R4_RESPONSE |MMCSD_NODATAXFR)
+ #define MMCSD_CMD6      (MMCSD_CMDIDX6 |MMCSD_R1B_RESPONSE|MMCSD_NODATAXFR)
++#define SD_CMD6         (MMCSD_CMDIDX6 |MMCSD_R1_RESPONSE |MMCSD_RDDATAXFR)
+ #define MMCSD_CMD7S     (MMCSD_CMDIDX7 |MMCSD_R1B_RESPONSE|MMCSD_NODATAXFR)
+ #define MMCSD_CMD7D     (MMCSD_CMDIDX7 |MMCSD_NO_RESPONSE |MMCSD_NODATAXFR)  /* No response when de-selecting card */
+ #define MMC_CMD8        (MMC_CMDIDX8   |MMCSD_R1_RESPONSE |MMCSD_RDDATAXFR)
+@@ -482,6 +483,7 @@
+ #define SDIO_CAPS_8BIT            0x10 /* Bit 4=1: Supports 8 bit operation */
+ #define SDIO_CAPS_4BIT_ONLY       0x20 /* Bit 5=1: Supports 4-bit only operation */
+ #define SDIO_CAPS_MMC_HS_MODE     0x40 /* Bit 6=1: Supports eMMC high speed mode */
++#define SDIO_CAPS_SD_HS_MODE      0x80 /* Bit 7=1: Supports SD High Speed at 3.3 V */
+
+ /****************************************************************************
+  * Name: SDIO_STATUS
+@@ -930,7 +932,8 @@ enum sdio_clock_e
+   CLOCK_IDMODE,            /* Initial ID mode clocking (<400KHz) */
+   CLOCK_MMC_TRANSFER,      /* MMC normal operation clocking */
+   CLOCK_SD_TRANSFER_1BIT,  /* SD normal operation clocking (narrow 1-bit mode) */
+-  CLOCK_SD_TRANSFER_4BIT   /* SD normal operation clocking (wide 4-bit mode) */
++  CLOCK_SD_TRANSFER_4BIT,  /* SD normal operation clocking (wide 4-bit mode) */
++  CLOCK_SD_TRANSFER_4BIT_HS /* SD High Speed after CMD6 (3.3 V, <= 50 MHz) */
+ };
+
+ /* Event set.  A uint8_t is big enough to hold a set of 8-events.  If more
+diff --git a/include/nuttx/timers/oneshot.h b/include/nuttx/timers/oneshot.h
+index 0bbd3203721f3fac3a9f84b56cd67656d6a27f32..317d6d83230226ea7a318f0bf2648198e4178d01 100644
+--- a/include/nuttx/timers/oneshot.h
++++ b/include/nuttx/timers/oneshot.h
+@@ -432,10 +432,14 @@ int oneshot_cancel(FAR struct oneshot_lowerhalf_s *lower,
+   int ret = OK;
+ #ifdef CONFIG_ONESHOT_COUNT
+   lower->ops->cancel(lower);
++  if (ts != NULL)
++    {
++      ret = oneshot_current(lower, ts);
++    }
+ #else
++  /* Legacy lower halves already return the remaining time. */
+   ret = lower->ops->cancel(lower, ts);
+ #endif
+-  oneshot_current(lower, ts);
+   return ret;
+ }
+
+@@ -676,11 +680,18 @@ int oneshot_tick_cancel(FAR struct oneshot_lowerhalf_s *lower,
+   int ret = OK;
+ #ifdef CONFIG_ONESHOT_COUNT
+   lower->ops->cancel(lower);
++  if (tick != NULL)
++    {
++      ret = oneshot_tick_current(lower, tick);
++    }
+ #else
+-  struct timespec ts;
++  struct timespec ts = {0};
+   ret = lower->ops->cancel(lower, &ts);
++  if (ret == OK && tick != NULL)
++    {
++      *tick = clock_time2ticks_floor(&ts);
++    }
+ #endif
+-  oneshot_tick_current(lower, tick);
+   return ret;
+ }
+
+diff --git a/tools/build.sh b/tools/build.sh
+index 8ea9183a33d028a16ed0521807c49e29e267b9f3..0de51b72e0860e5de920ecc5e49e7041f9e051b2 100755
+--- a/tools/build.sh
++++ b/tools/build.sh
+@@ -118,16 +118,16 @@ function build_board_cmake()
+     return 0
+   fi
+   # check parallelism
+-  j_arg=$(echo ${@:2} |grep -oP '\-j[0-9]+')
++  j_arg=$(printf '%s\n' "${@:2}" | grep -Eo -e '^-j[0-9]+$')
+   # cmake verbose
+   v_arg=""
+
+   # remove the -Wno-cpp build option from ghs build options
+   GHS_OPTS_STRING="CONFIG_ARM_TOOLCHAIN_GHS=y"
+   TASKING_OPTS_STRING="CONFIG_TRICORE_TOOLCHAIN_TASKING=y"
+-  defconfig_path=$1/defconfig
+-  valid_defconfig_path=$(echo ${defconfig_path} | sed 's/^.\{3\}//')
+-  if grep -qE "^(${GHS_OPTS_STRING}|${TASKING_OPTS_STRING})$" "${valid_defconfig_path}"; then
++  defconfig_path=${1%/}/defconfig
++  if [ -f "${defconfig_path}" ] &&
++     grep -qE "^(${GHS_OPTS_STRING}|${TASKING_OPTS_STRING})$" "${defconfig_path}"; then
+     echo "EXTRA_FLAGS are required to update the when using the GHS toolchain."
+     EXTRA_FLAGS=$(echo "$EXTRA_FLAGS" | sed 's/-Wno-cpp//' | xargs)
+   fi

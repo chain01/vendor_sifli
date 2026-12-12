@@ -1,0 +1,33 @@
+diff --git a/envsetup.sh b/envsetup.sh
+index 79aaa0d8b7552083b6f4dc172cfe3789f75e6ca6..cfa150cc9fac8bba922e8944a1ed5629c325e8a0 100755
+--- a/envsetup.sh
++++ b/envsetup.sh
+@@ -1060,7 +1060,10 @@ function setup_global_paths() {
+         VELA_GLOBAL_BUILD_PATHS+=:$T/prebuilts/build-tools/${SYSTEM}-${SYS_ARCH}/bin
+     fi
+
+-    lsb_release_version=$(lsb_release -rs | cut -d '.' -f1)
++    local lsb_release_version=0
++    if command -v lsb_release >/dev/null 2>&1; then
++        lsb_release_version=$(lsb_release -rs | cut -d '.' -f1)
++    fi
+     # Gdb-multiarch Path
+     if [ "$lsb_release_version" -ge 22 ] && [ -d $T/prebuilts/gdb/${SYSTEM}-${SYS_ARCH}/gdb-multiarch/bin ]; then
+         VELA_GLOBAL_BUILD_PATHS+=:$T/prebuilts/gdb/${SYSTEM}-${SYS_ARCH}/gdb-multiarch/bin
+@@ -1103,9 +1106,13 @@ function setup_global_paths() {
+     # Add prebuilt tool
+     VELA_GLOBAL_BUILD_PATHS+=:$T/prebuilts/tools/${SYSTEM}/${SYS_ARCH}
+
+-    # Add CMake prebuilt
+-    VELA_GLOBAL_BUILD_PATHS+=:$T/prebuilts/tools/cmake/bin
+-    VELA_GLOBAL_BUILD_PATHS+=:$T/prebuilts/tools/ninja/bin
++    # The generic tools/cmake and tools/ninja binaries are Linux x86-64.
++    if [[ ${SYSTEM} == darwin ]]; then
++        VELA_GLOBAL_BUILD_PATHS+=:$T/prebuilts/cmake/${SYSTEM}-${SYS_ARCH}/bin
++    else
++        VELA_GLOBAL_BUILD_PATHS+=:$T/prebuilts/tools/cmake/bin
++        VELA_GLOBAL_BUILD_PATHS+=:$T/prebuilts/tools/ninja/bin
++    fi
+
+     # Additional prebuilt GNU tools
+     if [[ ${SYSTEM} == "darwin" ]]; then

@@ -1,0 +1,80 @@
+diff --git a/src/drivers/nuttx/lv_nuttx_lcd.c b/src/drivers/nuttx/lv_nuttx_lcd.c
+index d3d9d96f18631f7c539520d11593f6a31f809c4a..fb238670102320a60a875a6196c9cecc3c2d4ea8 100644
+--- a/src/drivers/nuttx/lv_nuttx_lcd.c
++++ b/src/drivers/nuttx/lv_nuttx_lcd.c
+@@ -21,6 +21,7 @@
+ #include <errno.h>
+ #include <fcntl.h>
+ #include <nuttx/lcd/lcd_dev.h>
++#include <arch/board/board.h>
+ #ifdef CONFIG_LV_NUTTX_LCD_ASYNC_FLUSH
+     #include <pthread.h>
+     #include <sched.h>
+@@ -47,6 +48,9 @@ typedef struct {
+     void * draw_buf_2;
+     struct lcddev_area_s area;
+     struct lcddev_area_align_s align_info;
++#ifdef BOARD_LCD_HEALTHCHECK
++    lv_timer_t * health_timer;
++#endif
+ #ifdef CONFIG_LV_NUTTX_LCD_ASYNC_FLUSH
+     pthread_t worker;
+     sem_t request;
+@@ -257,6 +261,20 @@ static void flush_cb(lv_display_t * disp, const lv_area_t * area_p,
+     lv_display_flush_ready(disp);
+ }
+
++#ifdef BOARD_LCD_HEALTHCHECK
++/* Keep panel resets and invalidation on the LVGL task, outside a refresh. */
++static void check_panel(lv_timer_t * timer)
++{
++    lv_nuttx_lcd_t * lcd = lv_timer_get_user_data(timer);
++#ifdef CONFIG_LV_NUTTX_LCD_ASYNC_FLUSH
++    if(lcd->async && lcd->pending) flush_wait(lcd->disp);
++#endif
++    if(ioctl(lcd->fd, BOARD_LCD_HEALTHCHECK, 0ul) > 0) {
++        lv_obj_invalidate(lv_display_get_screen_active(lcd->disp));
++    }
++}
++#endif
++
+ static void * alloc_tile(uint32_t bytes)
+ {
+ #if CONFIG_LV_NUTTX_LCD_STATIC_BUFFER_BYTES > 0
+@@ -328,8 +346,13 @@ static lv_display_t * lcd_init(int fd, int hor_res, int ver_res)
+ #endif
+
+     lcd->fd = fd;
+-    if(ioctl(fd, LCDDEVIO_GETAREAALIGN, &lcd->align_info) < 0) {
+-        perror("Error: ioctl(LCDDEVIO_GETAREAALIGN) failed");
++    if(ioctl(fd, LCDDEVIO_GETAREAALIGN, &lcd->align_info) < 0 ||
++       !lcd->align_info.col_start_align || !lcd->align_info.row_start_align ||
++       !lcd->align_info.width_align || !lcd->align_info.height_align) {
++        /* Without reported restrictions use pixel boundaries. */
++        LV_LOG_WARN("LCD area alignment unavailable, using single pixels");
++        lcd->align_info.col_start_align = lcd->align_info.row_start_align = 1;
++        lcd->align_info.width_align = lcd->align_info.height_align = 1;
+     }
+
+     lcd->disp = disp;
+@@ -349,6 +372,10 @@ static lv_display_t * lcd_init(int fd, int hor_res, int ver_res)
+     }
+ #endif
+
++#ifdef BOARD_LCD_HEALTHCHECK
++    lcd->health_timer = lv_timer_create(check_panel, 1000, lcd);
++    if(!lcd->health_timer) LV_LOG_WARN("LCD health check unavailable");
++#endif
+     return lcd->disp;
+ }
+
+@@ -357,6 +384,9 @@ static void display_release_cb(lv_event_t * e)
+     lv_display_t * disp = (lv_display_t *) lv_event_get_user_data(e);
+     lv_nuttx_lcd_t * dsc = lv_display_get_driver_data(disp);
+     if(dsc) {
++#ifdef BOARD_LCD_HEALTHCHECK
++        if(dsc->health_timer) lv_timer_delete(dsc->health_timer);
++#endif
+ #ifdef CONFIG_LV_NUTTX_LCD_ASYNC_FLUSH
+         if(dsc->async) {
+             flush_wait(disp);

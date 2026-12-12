@@ -2,7 +2,33 @@
 
 `vendor/sifli` is self-contained for all SF32LB57x chip drivers, board BSP, display panel driver, Wi-Fi driver, Bluetooth radio driver, and LVGL `lv_draw_epic` GPU draw unit.
 
-When setting up a fresh openvela tree on another machine, apply only the patches required for the profiles you plan to build:
+## With the seven SF57 forks
+
+The [local manifest](../manifests/sf32lb57-local-manifest.xml) tracks the seven
+`chain01` feature branches. Their changes are already integrated. Two upstream
+projects are outside that manifest overlay. Run only the relevant commands from
+the openvela workspace root on a fresh checkout.
+
+```sh
+# For macOS hosts. Tested with build 32f8682471063742490f1018eadd38aa68f24fb2.
+p="$PWD/vendor/sifli/patches/build/0001-darwin-tools.patch"
+git -C build apply --check "$p" && git -C build apply "$p"
+
+# For the bluetooth profile. Tested with external d9e64b2e829238914f0d1d249ada2e562af34870.
+p="$PWD/vendor/sifli/patches/external/0001-zblue-psa-and-settings.patch"
+git -C external apply --check "$p" && git -C external apply "$p"
+```
+
+The second change belongs in the **outer** `external` project. It selects the
+available PSA backend and exposes settings headers. If a check fails, inspect
+the local diff and use `git apply --reverse --check` to check for an already
+applied patch. Do not discard unrelated changes.
+
+## Without the companion forks
+
+These patches are also available for manual integration. Apply the earlier
+changes first. The additional patches below were verified against the listed
+fork parents. Check for upstream changes before applying them elsewhere.
 
 | Patch | Target Repo | Required For | Summary |
 | --- | --- | --- | --- |
@@ -12,23 +38,31 @@ When setting up a fresh openvela tree on another machine, apply only the patches
 | `bluetooth/0002-frameworks-bluetooth-sf57-fixes.patch` | `frameworks/connectivity/bluetooth/` | `bluetooth` | IPC socket client, Zephyr SAL GATT server, and SPP tool fixes |
 | `apps/0001-drivertest-guard-gpio-test-config.patch` | `apps/` | `xts` / `drivertest` with `CONFIG_DEV_GPIO=y` | Guard `cmocka_driver_gpio` with `CONFIG_TESTING_DRIVER_GPIO` |
 | `coremark/0001-coremark-restore-eembc-checksum.patch` | `apps/benchmarks/coremark/coremark/` | `perf-o3`, `amp-o3` | Restore EEMBC list workload checksum |
+| `nuttx/0002-audio-mmcsd-timers-net-build.patch` | `nuttx/` | `phase2`, `epd`, timer and networking users | SD High Speed, audio completion, RTC, oneshot, checksum and portable build helper. Parent `27e47b7a12` |
+| `lvgl/0002-nuttx-lcd-health-and-alignment.patch` | `apps/graphics/lvgl/lvgl/` | LCD profiles | Panel health check and alignment fallback. Parent `442dd41bf7` |
+| `bluetooth/0003-frameworks-zblue-headers.patch` | `frameworks/connectivity/bluetooth/` | `bluetooth` | Propagate zblue headers. Parent `2be99aff4c` |
 
-## Apply Commands (from openvela workspace root)
+### Manual patch order
 
 ```bash
 # 1. Recommended core NuttX fixes
 git -C nuttx apply ../vendor/sifli/patches/nuttx/0001-nuttx-generic-ldscript-timer-spi-fixes.patch
+git -C nuttx apply ../vendor/sifli/patches/nuttx/0002-audio-mmcsd-timers-net-build.patch
 
 # 2. Required for display & epic profiles (LVGL v9 lv_draw_epic + async partial SRAM flush)
 git -C apps/graphics/lvgl/lvgl apply ../../../../vendor/sifli/patches/lvgl/0001-lvgl-add-draw-epic-and-nuttx-lcd-async-flush.patch
+git -C apps/graphics/lvgl/lvgl apply ../../../../vendor/sifli/patches/lvgl/0002-nuttx-lcd-health-and-alignment.patch
 
 # 3. Optional: required only for bluetooth profile
 git -C external/zblue/zblue apply ../../../vendor/sifli/patches/bluetooth/0001-zblue-sf57-bt-fixes.patch
 git -C frameworks/connectivity/bluetooth apply ../../../vendor/sifli/patches/bluetooth/0002-frameworks-bluetooth-sf57-fixes.patch
+git -C frameworks/connectivity/bluetooth apply ../../../vendor/sifli/patches/bluetooth/0003-frameworks-zblue-headers.patch
 
 # 4. Optional: required only for xts/drivertest or CoreMark benchmarks
 git -C apps apply ../vendor/sifli/patches/apps/0001-drivertest-guard-gpio-test-config.patch
 git -C apps/benchmarks/coremark/coremark apply ../../../../vendor/sifli/patches/coremark/0001-coremark-restore-eembc-checksum.patch
 ```
 
-> Note: The `usbtest` profile enables `CONFIG_EXAMPLES_USBRX=y`, which expects an optional `apps/examples/usbrx` test app if used; all other profiles (`nsh`, `peripherals`, `wifi`, `bluetooth`, `display`, `epic`, `adb`, `rtc`, `perf-o3`, `amp-*`) require only `vendor/sifli` plus the relevant patches above.
+For macOS or Bluetooth, also apply the applicable upstream patch from the
+first section. The `usbtest` profile expects the `apps/examples/usbrx` test
+application from the companion apps fork.
