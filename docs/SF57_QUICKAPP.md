@@ -2,6 +2,8 @@
 
 `quickapp` 面向 SF32LB57-LCD N16R16 QSPI（CO5300，390 × 450），上电运行 `com.example.sf57`。触摸屏幕会增加数字，并在蓝、紫背景间切换。此配置适合验证离线 JS 应用、字体和触控。LCD 和墨水屏综合外设配置分别为 `phase2` 和 `epd`。墨水屏快应用使用独立的 `epd-quickapp` 配置。两种快应用配置都支持 [HTTP、录音和播放](SF57_QUICKAPP_MEDIA.md)。
 
+要在 LCD 上测量接口和控件，请使用[性能实验室](SF57_QUICKAPP_BENCH.md)。
+
 ## 上游变更
 
 黄山派的快应用提交位于 [dev-ai-contest-2026](https://github.com/open-vela/vendor_sifli/tree/dev-ai-contest-2026)，目标为 SF32LB52。57 的移植保留现有板级驱动、启动链和 NOR 分区。

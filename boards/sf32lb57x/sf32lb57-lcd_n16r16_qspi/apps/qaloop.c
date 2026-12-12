@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: Apache-2.0 */
-/* Local HTTP fixture for com.example.sf57.media only. No filesystem
+/* Local HTTP fixture for the media and benchmark demos. No filesystem
  * access, no external connections and no dependence on Wi-Fi association.
  */
 

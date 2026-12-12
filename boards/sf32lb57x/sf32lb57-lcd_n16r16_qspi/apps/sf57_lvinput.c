@@ -47,6 +47,21 @@ void *__wrap_lv_nuttx_uv_init(lv_nuttx_uv_t *info)
 
 static lv_indev_t *g_keypad;
 static lv_group_t *g_group;
+#ifdef CONFIG_QUICKAPP
+/* Auto-focusing the very first native control can run layout in its
+ * constructor, before the QuickApp widget has attached its native handle.
+ * Keep keypad membership, but let the first navigation key choose focus.
+ */
+void __real_lv_group_add_obj(lv_group_t *group, lv_obj_t *obj);
+
+void __wrap_lv_group_add_obj(lv_group_t *group, lv_obj_t *obj)
+{
+  bool first = group && group == g_group && lv_group_get_obj_count(group) == 0;
+  if (first) lv_group_focus_freeze(group, true);
+  __real_lv_group_add_obj(group, obj);
+  if (first) lv_group_focus_freeze(group, false);
+}
+#endif
 static lv_group_t *g_previous;
 static int g_fd = -1;
 static uint32_t g_key;

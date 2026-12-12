@@ -254,7 +254,7 @@ def media_check(uart, epd):
         wifi_check(uart, ssid, command, tap)
 
 
-def quickapp_check(uart, image, epd=False):
+def quickapp_check(uart, image, epd=False, binary=None):
     match = re.search(rb'vapp "hap://app/([\w.]+)" &', image)
     if not match:
         raise SystemExit("FAIL  镜像中缺少 QuickApp 启动命令")
@@ -328,6 +328,10 @@ def quickapp_check(uart, image, epd=False):
                 raise SystemExit(f"FAIL  第 {count} 次点击后未同时检测到屏幕与 EPIC 更新")
             before, jobs = after, next_jobs
         print("\nPASS  QuickApp 计数器连续两次合成点击后均有 EPIC 绘制和面板内容变化")
+    elif package == "com.example.sf57.bench":
+        import quickapp_bench
+        quickapp_bench.run(uart, command, display_state, binary)
+        input_status(uart, False)
     elif package == "com.example.sf57.media":
         media_check(uart, False)
         display_state()
@@ -504,7 +508,7 @@ def main(binary, profile="epic"):
         if profile == "epd":
             return epd_check(uart, image, seconds)
         if profile in ("quickapp", "epd-quickapp"):
-            return quickapp_check(uart, image, profile == "epd-quickapp")
+            return quickapp_check(uart, image, profile == "epd-quickapp", binary)
         if profile == "phase2":
             return phase2_check(uart, image, seconds)
         identify(uart, image)

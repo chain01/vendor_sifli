@@ -1,0 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+module system.bench @1.0
+
+double now()
+string snapshot()
+double fingerprint()

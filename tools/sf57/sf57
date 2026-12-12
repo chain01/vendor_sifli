@@ -161,6 +161,17 @@ case "${1:-help}" in
                 rc=1
             fi
         done
+        if command -v node >/dev/null 2>&1; then
+            if node "$root/tests/sf57_qa_bench.mjs" >"$logs/host-qa_bench.log" 2>&1; then
+                echo "PASS qa_bench"
+            else
+                tail -n 12 "$logs/host-qa_bench.log" >&2
+                echo "FAIL qa_bench" >&2
+                rc=1
+            fi
+        else
+            echo "SKIP qa_bench (requires Node.js)"
+        fi
         exit "$rc"
         ;;
     tools)

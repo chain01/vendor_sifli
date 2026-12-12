@@ -4,6 +4,8 @@
 
 LCD 的 `quickapp` 配置可用 `build`、`verify`、`flash` 和 `test`。首次构建先运行 `vendor/sifli/tools/sf57/apply-quickapp-patches.sh`，按[快应用说明](../../docs/SF57_QUICKAPP.md)配置依赖。在默认计数器上使用 `SF57_QA_PERF=1` 可追加 24 次触摸延迟测量。换成 `com.example.sf57.check` 后，`test` 自动验证亮度、文件和跨重启存储。
 
+[性能实验室](../../docs/SF57_QUICKAPP_BENCH.md)使用 `com.example.sf57.bench`。运行 `test quickapp` 可自动复测 API、控件和两种卡片更新策略，并将原始结果写到构建目录下的 `quickapp-bench.json`。
+
 墨水屏的 `epd-quickapp` 默认打包媒体示例。配网、录放和屏幕刷新都需要显式触发。请核实板型、屏幕 VCOM 和串口，见[媒体示例与测试开关](../../docs/SF57_QUICKAPP_MEDIA.md)。
 
 ## macOS 依赖
@@ -21,7 +23,7 @@ sf57=vendor/sifli/tools/sf57/sf57
 "$sf57" verify phase2
 ```
 
-`hostcheck` 只运行 21 项离线测试，可用 `python3 -B vendor/sifli/tools/sf57/tests/sf57_epd_pack.py` 单独检查分区和串口保护。请勿批量执行所有 Python 文件，部分脚本用于实板或局域网测试。
+`hostcheck` 运行 21 项 Python 离线测试，检测到 Node.js 时另测快应用性能用例，可用 `python3 -B vendor/sifli/tools/sf57/tests/sf57_epd_pack.py` 单独检查分区和串口保护。请勿批量执行所有 Python 文件，部分脚本用于实板或局域网测试。
 
 `build` 使用 CMake 并自动校验。已有产物可用 `verify` 重新导出、打包并逐文件比较。镜像位于 `cmake_out/sf57-<配置>/images/`。日志、NOR 备份和缓存保存在本工具目录下的 `logs/` 和 `.cache/`，Git 会忽略这些文件。
 

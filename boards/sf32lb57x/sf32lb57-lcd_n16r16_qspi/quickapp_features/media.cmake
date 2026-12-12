@@ -18,3 +18,15 @@ nuttx_add_jidl(
   JIDLS "${CMAKE_CURRENT_LIST_DIR}/sf57_record.jidl"
         "${CMAKE_CURRENT_LIST_DIR}/sf57_audio.jidl"
   FEATURE_NAMES system_record system_audio)
+
+get_property(bench GLOBAL PROPERTY SF57_QUICKAPP_BENCH)
+if(bench)
+  target_sources(lvgl PRIVATE "${CMAKE_CURRENT_LIST_DIR}/bench_probe.c")
+  set_source_files_properties("${QUICKAPP_FEATURES_OUT_DIR}/jidl/sf57_bench.cpp"
+    TARGET_DIRECTORY feature_impls PROPERTIES GENERATED TRUE)
+  nuttx_add_jidl(
+    TARGET feature_impls
+    FEATURE_SRCS "${CMAKE_CURRENT_LIST_DIR}/bench.cpp"
+    JIDLS "${CMAKE_CURRENT_LIST_DIR}/sf57_bench.jidl"
+    FEATURE_NAMES system_bench)
+endif()

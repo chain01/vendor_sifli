@@ -7,7 +7,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include "sf57_lvinput.h"
-#if defined(CONFIG_QUICKAPP) && defined(SF57_LVINPUT)
+#if defined(CONFIG_QUICKAPP) && defined(CONFIG_SF57_BOARD_INPUT) && \
+    defined(SF57_LVINPUT)
+#  define SF57_LCD_TAP 1
 #  include <fcntl.h>
 #  include <sys/ioctl.h>
 #  include <unistd.h>
@@ -58,7 +60,25 @@ static int selftest(void)
   return EXIT_SUCCESS;
 }
 
-#if defined(SF57_LVINPUT) && defined(CONFIG_QUICKAPP)
+#ifdef SF57_LCD_TAP
+/* Only accept decimal pixels. Check each digit so even long inputs are
+ * rejected before an overflow or conversion to uint16_t could wrap them.
+ */
+
+static int tap_coordinate(const char *arg, int extent)
+{
+  int value = 0;
+  if (!*arg) return -1;
+  while (*arg)
+    {
+      if (*arg < '0' || *arg > '9') return -1;
+      value = value * 10 + (*arg++ - '0');
+      if (value >= extent) return -1;
+    }
+
+  return value;
+}
+
 static int tap(int x, int y)
 {
   struct sf57_lvinput_s a;
@@ -161,15 +181,19 @@ int main(int argc, char **argv)
 {
   struct sf57_input_status_s s;
   if (argc == 2 && !strcmp(argv[1], "selftest")) return selftest();
-#if defined(SF57_LVINPUT) && defined(CONFIG_QUICKAPP)
+#ifdef SF57_LCD_TAP
   if (argc == 2 && !strcmp(argv[1], "tap")) return tap(-1, -1);
   if (argc == 4 && !strcmp(argv[1], "tap"))
     {
-      char *end;
-      long x = strtol(argv[2], &end, 10);
-      EXPECT(end != argv[2] && !*end && x >= 0 && x < SF57_TOUCH_WIDTH);
-      long y = strtol(argv[3], &end, 10);
-      EXPECT(end != argv[3] && !*end && y >= 0 && y < SF57_TOUCH_HEIGHT);
+      int x = tap_coordinate(argv[2], SF57_TOUCH_WIDTH);
+      int y = tap_coordinate(argv[3], SF57_TOUCH_HEIGHT);
+      if (x < 0 || y < 0)
+        {
+          printf("inputtest: FAIL tap expects x=0..%d y=0..%d\n",
+                 SF57_TOUCH_WIDTH - 1, SF57_TOUCH_HEIGHT - 1);
+          return EXIT_FAILURE;
+        }
+
       return tap(x, y);
     }
   if (argc == 2 && !strcmp(argv[1], "perf")) return perf();
@@ -183,7 +207,7 @@ int main(int argc, char **argv)
 #if defined(SF57_LVINPUT) && defined(CONFIG_SF57_EPIC_DIAG)
            "|replay"
 #endif
-#if defined(SF57_LVINPUT) && defined(CONFIG_QUICKAPP)
+#ifdef SF57_LCD_TAP
            "|tap [x y]|perf"
 #endif
            "]");

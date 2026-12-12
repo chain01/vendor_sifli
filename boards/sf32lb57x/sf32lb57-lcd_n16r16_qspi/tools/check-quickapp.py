@@ -73,7 +73,17 @@ def check(out):
     pkg = Path(selected) if selected else board / "quickapp" / default
     name = json.loads((pkg / "manifest.json").read_text())["package"]
     require(f'vapp "hap://app/{name}" &'.encode() in rom, "boot URI")
-    require((b"qaloop &" in rom) == (name == "com.example.sf57.media"), "HTTP test fixture")
+    bench = name == "com.example.sf57.bench"
+    if bench:
+        require(not epd and "CONFIG_NET_ALLOC_DEVIF_CALLBACKS=1" in cfg and
+                "CONFIG_NET_TCP_ALLOC_CONNS=1" in cfg and "CONFIG_NET_TCP_MAX_CONNS=32" in cfg,
+                "refresh the LCD quickapp defconfig to use the benchmark TCP pools")
+        for widget in ("BAR", "BUTTON", "LABEL", "QRCODE", "SLIDER", "SWITCH"):
+            require(f"CONFIG_LV_USE_{widget}=y" in cfg, widget)
+    require((b"qaloop &" in rom) == (bench or name == "com.example.sf57.media"),
+            "HTTP test fixture")
+    for symbol in ("jse_system_bench_initFeature", "__wrap_sf57_lcdc_blit"):
+        require((f" T {symbol}" in symbols) == bench, f"unexpected instrumentation: {symbol}")
     require(b"lvgldemo widgets &" not in rom, "multiple LVGL owners")
     require((pkg / "app.js").stat().st_size, "empty app.js")
     staging = out / "boards/exclude_board/src/romfs_etc/data/app"

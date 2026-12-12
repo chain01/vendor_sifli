@@ -11,6 +11,11 @@ driver += '\n#ifdef CONFIG_SF57_EPD_INPUT\n' + (
     board / 'src/sf57_epd_input.c').read_text() + '\n#endif\n'
 # Use the board's public types and all of its state machine, minus OS headers.
 driver = '\n'.join(line for line in driver.splitlines() if not line.startswith('#include'))
+# Exercise the shell's pixel validation before coordinates enter the driver.
+cmd = (board / 'apps/inputtest.c').read_text()
+driver += ('\n#ifdef CONFIG_QUICKAPP\n' +
+           cmd[cmd.index('static int tap_coordinate('):cmd.index('static int tap(')] +
+           '#endif\n')
 mock = r'''
 #include <assert.h>
 #include <errno.h>
@@ -200,9 +205,30 @@ int main(int argc, char **argv) {
     assert(last_x==195 && last_y==225 && !nk && !g_status.downs && !g_status.ups);
     g_status.pressed=true;
     assert(sf57_input_tap()==-EBUSY && nt==2);
+    assert(sf57_input_tap_at(1,2)==-EBUSY && nt==2);
     g_status.pressed=false;
+    g_status.key=2;
+    assert(sf57_input_tap_at(1,2)==-EBUSY && nt==2);
+    g_status.key=0;
     nt=0;
     puts("PASS QuickApp center tap and busy input rejection");
+    const char *bad[]={"","-0","-1","+1"," 1","1 ","2.0","10x","390",
+                       "65536","4294967296","18446744073709551616",NULL};
+    for(int i=0;bad[i];i++) assert(tap_coordinate(bad[i],SF57_TOUCH_WIDTH)<0);
+    assert(tap_coordinate("450",SF57_TOUCH_HEIGHT)<0);
+    assert(tap_coordinate("007",SF57_TOUCH_WIDTH)==7);
+    assert(sf57_input_tap_at(390,449)==-EINVAL && !nt);
+    assert(sf57_input_tap_at(389,450)==-EINVAL && !nt);
+    assert(sf57_input_tap_at(UINT16_MAX,0)==-EINVAL && !nt);
+    assert(!sf57_input_tap_at(0,0) && !last_x && !last_y);
+    assert(!sf57_input_tap_at(tap_coordinate("389",SF57_TOUCH_WIDTH),
+                              tap_coordinate("449",SF57_TOUCH_HEIGHT)));
+    assert(nt==4 && last_x==389 && last_y==449);
+    for(int i=0;i<4;i+=2)
+        assert(touch_log[i]==TOUCH_DOWN && touch_log[i+1]==TOUCH_UP);
+    assert(!nk && !g_status.downs && !g_status.ups && !g_status.pressed);
+    nt=0;
+    puts("PASS QuickApp pixel taps, decimal parsing and bounds");
 #endif
     report[1]=1; contact(0,0,1,0,0);
     if(irq_ret) scans(1);
