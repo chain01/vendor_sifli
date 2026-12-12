@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import re
 import sys
+import zlib
 
 
 def require(ok, detail):
@@ -71,6 +72,11 @@ def check(out):
     selected = (out / "sf57-quickapp-dir.txt").read_text()
     default = "com.example.sf57.media" if epd else "com.example.sf57"
     pkg = Path(selected) if selected else board / "quickapp" / default
+    picker = (pkg / "picker.txt").is_file() and not (pkg / "manifest.json").exists()
+    require((" T __wrap_vapp_main" in symbols) == picker, "picker linkage")
+    if picker:
+        bundle = pkg
+        pkg = bundle / "apps/com.example.sf57.bench"
     name = json.loads((pkg / "manifest.json").read_text())["package"]
     require(f'vapp "hap://app/{name}" &'.encode() in rom, "boot URI")
     bench = name == "com.example.sf57.bench"
@@ -87,13 +93,42 @@ def check(out):
     require(b"lvgldemo widgets &" not in rom, "multiple LVGL owners")
     require((pkg / "app.js").stat().st_size, "empty app.js")
     staging = out / "boards/exclude_board/src/romfs_etc/data/app"
-    require(list(staging.iterdir()) == [staging / name], "stale package")
+    packages = {name: pkg}
+    if picker:
+        require(not epd and bench, "picker fallback")
+        require({"CONFIG_LV_USE_FS_POSIX=y", "CONFIG_LV_FS_DEFAULT_DRIVE_LETTER=65",
+                 "CONFIG_LV_FS_POSIX_LETTER=65", "CONFIG_QUICKAPP_JSHEAPSIZE=4194304"} <= cfg,
+                "refresh LCD defconfig for picker image decoding and JS heap")
+        for filename in ("picker.txt", "picker.rgb565.z"):
+            src = (bundle / filename).read_bytes()
+            require(src == (staging.parent / filename).read_bytes() and src in rom, filename)
+        require(len(zlib.decompress((bundle / "picker.rgb565.z").read_bytes())) == 390 * 450 * 2,
+                "picker dimensions")
+        packages = {}
+        last = -1
+        for row in (bundle / "picker.txt").read_bytes().decode("ascii").splitlines(keepends=True):
+            require(len(row) <= 127 and re.fullmatch(r"[0-9]+ [0-9]+ [\w.]+\n", row),
+                    "picker row format")
+            low, high, package = row.split()
+            require(last < int(low) <= int(high) < 450, "picker row geometry")
+            last = int(high)
+            require(re.fullmatch(r"[A-Za-z]\w*(?:\.[A-Za-z]\w*)+", package, re.ASCII)
+                    and package not in packages, "picker package name")
+            packages[package] = bundle / "apps" / package
+        require(name in packages and 2 <= len(packages) <= 7, "picker entries")
+    else:
+        require(not (staging.parent / "picker.txt").exists(), "stale picker")
+    require({p.name for p in staging.iterdir()} == packages.keys(), "stale package")
     if not selected:
         require((pkg / "pages/index/index.js").stat().st_size, "empty index.js")
         require(b"protobuf=false" in rom, "missing JS application metadata")
-    for asset in pkg.rglob("*"):
-        if asset.is_file():
-            target = staging / name / asset.relative_to(pkg)
+    for package, root in packages.items():
+        require(json.loads((root / "manifest.json").read_text())["package"] == package
+                and (root / "app.js").stat().st_size, f"invalid {package}")
+        for asset in root.rglob("*"):
+            if not asset.is_file():
+                continue
+            target = staging / package / asset.relative_to(root)
             source = asset.read_bytes()
             require(source == target.read_bytes() and source in rom,
                     f"missing or stale {asset}")
@@ -108,5 +143,5 @@ def check(out):
 if __name__ == "__main__":
     try:
         check(Path(sys.argv[1]))
-    except (OSError, ValueError, KeyError) as exc:
+    except (OSError, ValueError, KeyError, zlib.error) as exc:
         raise SystemExit(f"QuickApp check failed: {exc}") from exc

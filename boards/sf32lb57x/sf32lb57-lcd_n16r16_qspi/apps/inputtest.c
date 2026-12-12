@@ -89,6 +89,14 @@ static int tap(int x, int y)
   sf57_input_status(&before);
   EXPECT(before.online && !before.pressed && !before.key);
   sf57_lvinput_status(&a);
+  /* The boot picker reads /dev/input0 before LVGL owns the panel. The
+   * caller must check the launch URI separately for this raw injection. */
+  if (!a.pointer && x >= 0 && access("/etc/data/picker.txt", F_OK) == 0)
+    {
+      EXPECT(sf57_input_tap_at(x, y) == 0);
+      puts("inputtest: injected picker tap");
+      return EXIT_SUCCESS;
+    }
   EXPECT(a.pointer);
   EXPECT((x < 0 ? sf57_input_tap() : sf57_input_tap_at(x, y)) == 0);
   sf57_lvinput_status(&b);

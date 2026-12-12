@@ -296,6 +296,15 @@ def quickapp_check(uart, image, epd=False, binary=None):
             raise SystemExit("FAIL  重启后未读回并删除自测键")
     else:
         restart()
+    if b"SF57PICK ready " in image:
+        rows = command(uart, "cat /etc/data/picker.txt")
+        row = re.search(rf"^(\d+) (\d+) {re.escape(package)}$", rows, re.M)
+        if not row:
+            raise SystemExit("FAIL  启动菜单缺少默认应用")
+        y = (int(row[1]) + int(row[2])) // 2
+        command(uart, f"inputtest tap 195 {y}", "SF57PICK launch hap://app/" + re.escape(package))
+        time.sleep(2)
+        command(uart, "")
     tasks = command(uart, "ps", rf"vapp hap://app/{re.escape(package)}\s*$", r"lvgl_lcd\b")
     if "lvgldemo " in tasks:
         raise SystemExit("FAIL  同时启动多个 LVGL 应用")

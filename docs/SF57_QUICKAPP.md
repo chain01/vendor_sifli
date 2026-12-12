@@ -11,7 +11,7 @@
 | 上游变更 | 在 57 上的处理 |
 | --- | --- |
 | [163dcd1 · 启用运行时和依赖](https://github.com/open-vela/vendor_sifli/commit/163dcd14c81c3a2640a6139370efb689c82ab86d) | 增加独立的 [quickapp 配置](../boards/sf32lb57x/sf32lb57-lcd_n16r16_qspi/configs/quickapp/defconfig)，复用四个同为 Cortex-M33 硬浮点的预编译库 |
-| [af6f365 · 将应用和字体打入 ROMFS](https://github.com/open-vela/vendor_sifli/commit/af6f365eaa04a674af0467aa1a803bc4c77691ba) | [构建脚本](../boards/sf32lb57x/sf32lb57-lcd_n16r16_qspi/src/quickapp.cmake)每次打入一个解包应用与 MiSans-Regular.ttf，默认应用也能离线构建 |
+| [af6f365 · 将应用和字体打入 ROMFS](https://github.com/open-vela/vendor_sifli/commit/af6f365eaa04a674af0467aa1a803bc4c77691ba) | [构建脚本](../boards/sf32lb57x/sf32lb57-lcd_n16r16_qspi/src/quickapp.cmake)打入指定的解包应用与 MiSans-Regular.ttf，默认应用也能离线构建 |
 | [PR 30 · 注册 system.app 和 system.router](https://github.com/open-vela/vendor_sifli/pull/30) | 参考其注册方式，在 57 配置下为缺少 JIDL 源文件的预编译模块补齐声明和注册表条目 |
 
 ## 构建与上板
@@ -73,6 +73,16 @@ SF57_QUICKAPP_DIR="$PWD/$board/quickapp/com.example.sf57.check" "$sf57" build qu
 "$sf57" flash quickapp
 SF57_QA_PERF=1 "$sf57" test quickapp
 ```
+
+## LCD 开机菜单
+
+指定单包目录时仍直接启动。若需要在一块板上切换，`SF57_QUICKAPP_DIR` 可指向包含以下内容的目录。使用更新后的 LCD defconfig 重新配置一次，确认启用了 LVGL POSIX 默认盘符 A 和 4 MiB JS 堆上限。EPD 堆上限保持 1 MiB。
+
+- `apps/<包名>/manifest.json`、`app.js` 和解包应用文件。菜单接受 2–7 个包，包含 `com.example.sf57.bench`，保留计时探针和本地回环服务。
+- `picker.rgb565.z` 为 390 × 450 小端 RGB565 帧的 zlib 数据。
+- `picker.txt` 每行写十进制起始行、结束行、包名，单空格分隔，如 `65 127 com.dsh.banddict`。坐标从 0 开始，包含结束行，按纵坐标递增且不重叠，每行均以 LF 结束。触摸区域横坐标为 16–373。
+
+[菜单实现](../boards/sf32lb57x/sf32lb57-lcd_n16r16_qspi/apps/sf57_qa_picker.c)在 vapp 初始化 LVGL 前用 LCD 和触摸驱动选包。按下与松开在同一行才会启动。按复位键可回菜单。启动不写选择记录，资源读取失败回退性能实验室。每次只运行一个应用。NSH 中 `inputtest tap 195 96` 可向菜单第一行注入点击（按实际行号调整）。用串口的 `SF57PICK launch` 和 Feature 的 `package_name` 确认所选包，ps 仍显示启动脚本的默认 URI。菜单固件运行 `test quickapp` 会自动进入性能实验室并重测。
 
 ## 换成上游计算器或自己的包
 

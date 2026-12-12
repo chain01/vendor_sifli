@@ -43,4 +43,4 @@ SF57_QUICKAPP_DIR="$PWD/$board/quickapp/com.example.sf57.bench" "$sf57" build qu
 | `px`、`tiles`、`frames` | 提交像素、传输块和渲染次数 |
 | `gpu`、`direct` | EPIC 作业数、源地址位于 SRAM 的传输块数 |
 
-[计时探针](../boards/sf32lb57x/sf32lb57-lcd_n16r16_qspi/quickapp_features/bench_probe.c)和 `system.bench` 只链接进本演示。LCD 快应用配置允许按需分配 TCP 连接和设备接口回调，限制总连接数为 32。首次加入按键组的控件暂缓自动聚焦，避免滑块构造期间提前触发布局。按键导航仍保留。滑块的 change 事件读取 `e.progress`。
+[计时探针](../boards/sf32lb57x/sf32lb57-lcd_n16r16_qspi/quickapp_features/bench_probe.c)和 `system.bench` 在本演示及包含本演示的 LCD 开机菜单固件中链接。LCD 快应用配置允许按需分配 TCP 连接和设备接口回调，限制总连接数为 32。首次加入按键组的控件暂缓自动聚焦，避免滑块构造期间提前触发布局。按键导航仍保留。滑块的 change 事件读取 `e.progress`。
