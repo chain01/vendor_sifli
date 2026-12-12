@@ -333,6 +333,17 @@ endif # SF57_I2C4
 
 endmenu # I2C Master Interfaces
 
+config SF57_EPIC
+	bool "EPIC 2.5D graphics accelerator (in-place blend, VL rotation/scale, IRQ)"
+	help
+		Enable SF32LB57x EPIC hardware acceleration on HCPU. Enable
+		LV_USE_DRAW_EPIC under LVGL to register the standard lv_draw_epic
+		draw unit.
+
+config SF57_LCDC
+	bool "LCDC1 QSPI display controller"
+	default n
+
 # --- SPI1 / SPI2 ---
 menu "SPI Master Interfaces"
 
@@ -525,6 +536,14 @@ config SF57_AES
 		Enable SF32LB57 hardware AES accelerator (0x5000d000) via /dev/crypto.
 
 endmenu # Timers, Watchdog, RTC and Security
+
+config SF57_BLUETOOTH
+	bool "On-chip Bluetooth controller (LCPU mailbox HCI)"
+	depends on DRIVERS_BLUETOOTH && ARM_MPU
+	select SCHED_LPWORK
+	help
+		Start the LCPU ROM controller and exchange HCI packets on mailbox
+		channel zero. The board must provide the RF antenna route.
 
 endmenu # SF32LB57x Peripheral Selection
 

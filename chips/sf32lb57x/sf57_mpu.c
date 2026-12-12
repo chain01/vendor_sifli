@@ -24,6 +24,11 @@ static const struct mpu_region_s g_regions[] =
     MPU_RLAR_NONCACHEABLE },
 #endif
   { SF57_SRAM_BASE, 0x80000, MPU_RBAR_AP_RWRW, MPU_RLAR_NONCACHEABLE },
+#ifdef CONFIG_SF57_BLUETOOTH
+  /* LCPU patch, RF DMA scratch, ROM config and receive queue. */
+  { 0x20400000, 0x18000, MPU_RBAR_AP_RWRW | MPU_RBAR_XN,
+    MPU_RLAR_NONCACHEABLE },
+#endif
   { 0x40000000, 0x20000000, MPU_RBAR_AP_RWRW | MPU_RBAR_XN, MPU_RLAR_DEVICE }
 };
 

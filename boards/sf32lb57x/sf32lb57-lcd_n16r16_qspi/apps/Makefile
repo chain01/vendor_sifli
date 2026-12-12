@@ -34,4 +34,17 @@ MAINSRC += wifictl.c
 STACKSIZE += 4096
 endif
 
+ifeq ($(CONFIG_SF57_EPIC_DIAG),y)
+PROGNAME += epictl
+MAINSRC += epictl.c
+STACKSIZE += 4096
+endif
+
+ifeq ($(CONFIG_SF57_BOARD_DISPLAY)$(CONFIG_LCD_DEV),yy)
+CFLAGS += ${INCDIR_PREFIX}$(TOPDIR)/drivers/platform/display
+PROGNAME += lcdtest
+MAINSRC += lcdtest.c
+STACKSIZE += 4096
+endif
+
 include $(APPDIR)/Application.mk

@@ -15,7 +15,39 @@ config SF57_BOARD_IO
 		enabled or customized directly under:
 		  System Type -> SiFli SF32LB57x Peripheral Selection.
 
+config SF57_BOARD_BLUETOOTH
+	bool "On-board SF32 Bluetooth radio"
+	depends on DRIVERS_BLUETOOTH && ARM_MPU && !SF57_WIFI
+	select SF57_BLUETOOTH
+	select SF57_I2C1
+	select SF57_AW9523
+	help
+		Route the shared antenna to the SF32 radio and register its HCI
+		transport. Wi-Fi uses the other position of the antenna switch.
+
+config SF57_BOARD_DISPLAY
+	bool "Default 390x450 QSPI display"
+	depends on LCD
+	select SF57_CO5300
+	select SF57_I2C1
+	select SF57_AW9523
+	help
+		Connect the CO5300 panel to LCDC1 and reset it through AW9523B
+		P1_7. Reserve PA30..33 and PA37..39 for the QSPI ribbon. The
+		default SPI1/SPI2 expansion pin assignments overlap these pads.
+
+config SF57_LCD_SINGLE_DATA
+	bool "Use only LCDC1 D0 for pixel transfers"
+	depends on SF57_BOARD_DISPLAY
+	help
+		Use the single-lane CO5300 RAM-write command and park D1-D3
+		as GPIO inputs. Select this when J3 pins 21 and 22 are linked.
+
 menu "SF32LB57-LCD Board Diagnostics and Benchmarks"
+
+config SF57_EPIC_DIAG
+	bool "EPIC validation and counters (epictl)"
+	depends on SF57_EPIC && BUILTIN && GRAPHICS_LVGL && (LV_USE_DRAW_EPIC || LV_DRAW_SW_ASM_CUSTOM)
 
 config SF57_MEMSPEED
 	bool "SRAM, HyperRAM and NOR throughput benchmark"

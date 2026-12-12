@@ -27,6 +27,14 @@ if(CONFIG_MTD)
   list(APPEND SRCS sf57_nor.c)
 endif()
 
+if(CONFIG_SF57_EPIC)
+  list(APPEND SRCS sf57_epic.c)
+endif()
+
+if(CONFIG_SF57_LCDC)
+  list(APPEND SRCS sf57_lcdc.c)
+endif()
+
 if(CONFIG_SF57_GPIO)
   list(APPEND SRCS sf57_gpio.c)
 endif()
@@ -77,6 +85,10 @@ endif()
 
 if(CONFIG_SF57_USBDEV)
   list(APPEND SRCS sf57_usbdev.c)
+endif()
+
+if(CONFIG_SF57_BLUETOOTH)
+  list(APPEND SRCS sf57_bluetooth.c sf57_radio.c sf57_rfcal.c)
 endif()
 
 target_sources(arch PRIVATE ${SRCS})

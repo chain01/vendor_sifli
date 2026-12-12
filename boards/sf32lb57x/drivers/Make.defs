@@ -1,1 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
+ifeq ($(CONFIG_SF57_CO5300),y)
+CSRCS += co5300.c aw9523.c
+VPATH += platform/display:platform/ioexpander
+endif

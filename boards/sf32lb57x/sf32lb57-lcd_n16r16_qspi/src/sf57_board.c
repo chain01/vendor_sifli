@@ -2,6 +2,9 @@
 
 #include <nuttx/config.h>
 #include <nuttx/mutex.h>
+#ifdef CONFIG_SF57_BOARD_BLUETOOTH
+#  include <arch/chip/bluetooth.h>
+#endif
 #ifdef CONFIG_SF57_WIFI
 #  include <arch/chip/sdmmc2.h>
 #  ifdef CONFIG_SF57_WIFI_AIC
@@ -10,6 +13,9 @@
 #endif
 #include <nuttx/signal.h>
 #include <nuttx/board.h>
+#ifdef CONFIG_SF57_BOARD_DISPLAY
+#  include <nuttx/lcd/lcd_dev.h>
+#endif
 #if defined(CONFIG_SF57_AW9523) || defined(CONFIG_SF57_WIFI) || defined(CONFIG_SF57_SDCARD)
 #  include "aw9523.h"
 #endif
@@ -96,6 +102,40 @@ extern FAR void *usbdev_adb_initialize(void);
 #endif
 
 
+
+#ifdef CONFIG_SF57_BOARD_BLUETOOTH
+/* On this module P1_0 selects the internal SF32 RF path when high. Set
+ * its output latch before switching direction, preserving all other pins.
+ */
+static int sf57_board_bluetooth(FAR struct i2c_master_s *i2c)
+{
+  const uint8_t ant = 1u << 0;
+  int ret = aw9523_lock();
+  if (ret < 0)
+    {
+      return ret;
+    }
+
+  ret = aw9523_verify_id_locked(i2c, 0x59);
+  if (ret == OK)
+    {
+      ret = aw9523_update_bits_locked(i2c, 0x59, AW9523_REG_OUT1, ant, ant);
+    }
+
+  if (ret == OK)
+    {
+      ret = aw9523_update_bits_locked(i2c, 0x59, AW9523_REG_LEDMODE1, ant, ant);
+    }
+
+  if (ret == OK)
+    {
+      ret = aw9523_update_bits_locked(i2c, 0x59, AW9523_REG_CFG1, ant, 0);
+    }
+
+  aw9523_unlock();
+  return ret < 0 ? ret : sf57_bluetooth_register();
+}
+#endif
 
 #if defined(CONFIG_SF57_WIFI)
 /* Board AW9523B wiring (I2C1 7-bit address 0x59):
@@ -340,6 +380,28 @@ int board_app_initialize(uintptr_t arg)
   ret = i2c_register(i2c, 1);
   if (ret < 0) return ret;
 #  endif
+#endif
+
+#ifdef CONFIG_SF57_BOARD_DISPLAY
+  ret = board_lcd_initialize();
+#  ifdef CONFIG_LCD_DEV
+  if (ret == OK)
+    {
+      ret = lcddev_register(0);
+    }
+#  endif
+  if (ret < 0)
+    {
+      syslog(LOG_ERR, "SF57 display: initialization failed %d\n", ret);
+    }
+#endif
+
+#ifdef CONFIG_SF57_BOARD_BLUETOOTH
+  ret = sf57_board_bluetooth(i2c);
+  if (ret < 0)
+    {
+      syslog(LOG_ERR, "SF57 BT: registration failed %d\n", ret);
+    }
 #endif
 
 #ifdef CONFIG_SF57_I2C2

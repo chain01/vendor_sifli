@@ -4,6 +4,7 @@
 #
 
 menu "SiFli SF32LB57x On-Board Drivers"
+source "$BINDIR/drivers/platform/display/Kconfig"
 source "$BINDIR/drivers/platform/ioexpander/Kconfig"
 source "$BINDIR/drivers/platform/wireless/Kconfig"
 endmenu

@@ -4,8 +4,8 @@ board=$(cd "$(dirname "$0")/.." && pwd)
 root=$(cd "$board/../../../../.." && pwd)
 profile=${2:-nsh}
 case "$profile" in
-  nsh|peripherals|xts|rtc|perf-o3|amp-os|amp-o3|nsh-sram|usbtest|adb|wifi) ;;
-  *) echo "Expected nsh, peripherals, xts, rtc, perf-o3, amp-os, amp-o3, nsh-sram, usbtest, adb or wifi" >&2; exit 2 ;;
+  nsh|peripherals|xts|rtc|perf-o3|amp-os|amp-o3|nsh-sram|usbtest|adb|wifi|bluetooth|display|epic) ;;
+  *) echo "Expected nsh, peripherals, xts, rtc, perf-o3, amp-os, amp-o3, nsh-sram, usbtest, adb, wifi, bluetooth, display or epic" >&2; exit 2 ;;
 esac
 out=${1:-"$root/cmake_out/sf32lb57-lcd_n16r16_qspi_${profile}"}
 out=$(realpath -m "$out")

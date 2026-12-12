@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: Apache-2.0
+config SF57_CO5300
+	bool
+	depends on LCD
+	select SF57_LCDC
+
+config SF57_CO5300_SHADOW_FB
+	bool "Maintain 351 KiB shadow framebuffer for CO5300"
+	depends on SF57_CO5300
+	default y
+	help
+		Keep a full 390x450 RGB565 backing buffer in RAM to support
+		lossless GETRUN and odd-boundary PUTAREA/PUTRUN updates.
+		Disable this to stream 2x2-aligned LVGL partial tiles directly
+		from SRAM via zero-copy LCDC DMA (saves 351 KiB and avoids
+		PSRAM copy + cache clean overhead).

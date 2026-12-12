@@ -1,0 +1,15 @@
+#include <nuttx/config.h>
+#ifdef CONFIG_LV_USE_DEMO_BENCHMARK
+if [ -f /data/sf57-lvgl-benchmark ]
+then
+#ifdef CONFIG_SF57_EPIC_DIAG
+  epictl modefile /data/sf57-lvgl-benchmark
+  epictl status
+#endif
+  lvgldemo benchmark &
+else
+  lvgldemo widgets &
+fi
+#else
+lvgldemo widgets &
+#endif

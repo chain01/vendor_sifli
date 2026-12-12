@@ -16,6 +16,12 @@ endif
 ifeq ($(CONFIG_MTD),y)
 CHIP_CSRCS += sf57_nor.c
 endif
+ifeq ($(CONFIG_SF57_EPIC),y)
+CHIP_CSRCS += sf57_epic.c
+endif
+ifeq ($(CONFIG_SF57_LCDC),y)
+CHIP_CSRCS += sf57_lcdc.c
+endif
 ifeq ($(CONFIG_SF57_GPIO),y)
 CHIP_CSRCS += sf57_gpio.c
 endif
@@ -54,4 +60,7 @@ CHIP_CSRCS += sf57_oneshot.c
 endif
 ifeq ($(CONFIG_SF57_USBDEV),y)
 CHIP_CSRCS += sf57_usbdev.c
+endif
+ifeq ($(CONFIG_SF57_BLUETOOTH),y)
+CHIP_CSRCS += sf57_bluetooth.c sf57_radio.c sf57_rfcal.c
 endif

@@ -42,7 +42,18 @@
 #define SF57_FREEIO_USART3_RTS  42u
 #define SF57_FREEIO_USART3_CTS  43u
 
+#define SF57_FREEIO_LCDC1_TE    121u
+#define SF57_FREEIO_LCDC1_CS    123u
+#define SF57_FREEIO_LCDC1_CLK   124u
+#define SF57_FREEIO_LCDC1_D0    127u
+#define SF57_FREEIO_LCDC1_D1    128u
+#define SF57_FREEIO_LCDC1_D2    129u
+#define SF57_FREEIO_LCDC1_D3    130u
+
 /* Pinmux helpers */
+int sf57_pinmux_set_input(unsigned int pin);
+bool sf57_pinmux_pins_shorted(unsigned int pin_a, unsigned int pin_b);
+int sf57_pinmux_set_drive(unsigned int pin, unsigned int milliamps);
 int sf57_pinmux_set_freeio(unsigned pin, unsigned function, uint32_t pull);
 int sf57_pinmux_set_fixed(unsigned pin, unsigned function, uint32_t flags);
 
