@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<manifest>
+  <remote name="chain01" fetch="https://github.com/chain01/" />
+
+  <!-- Core SF32LB57x vendor chip/board/drivers/lv_draw_epic -->
+  <remove-project name="vendor_sifli" />
+  <project path="vendor/sifli" name="vendor_sifli"
+           remote="chain01" revision="feat/sf32lb57-vendor-arch" />
+
+  <!-- Core NuttX generic fixes (ldscript depends, spi_transfer, arch_timer) -->
+  <remove-project name="nuttx" />
+  <project path="nuttx" name="nuttx"
+           remote="chain01" revision="feat/sf32lb57-vendor-arch">
+    <linkfile src="tools/build.sh" dest="build.sh" />
+  </project>
+
+  <!-- LVGL v9 LV_USE_DRAW_EPIC hook & NuttX LCD async static partial buffers -->
+  <remove-project name="apps_graphics_lvgl" />
+  <project path="apps/graphics/lvgl/lvgl" name="apps_graphics_lvgl"
+           remote="chain01" revision="feat/sf32lb57-vendor-arch" />
+
+  <!-- Bluetooth stack fixes (needed for bluetooth profile) -->
+  <remove-project name="external_zblue" />
+  <project path="external/zblue/zblue" name="external_zblue"
+           remote="chain01" revision="feat/sf32lb57-vendor-arch" />
+
+  <remove-project name="frameworks_bluetooth" />
+  <project path="frameworks/connectivity/bluetooth" name="frameworks_bluetooth"
+           remote="chain01" revision="feat/sf32lb57-vendor-arch" />
+
+  <!-- Apps drivertest GPIO guard & usbrx example -->
+  <remove-project name="nuttx-apps" />
+  <project path="apps" name="nuttx-apps"
+           remote="chain01" revision="feat/sf32lb57-vendor-arch" />
+
+  <!-- CoreMark EEMBC list checksum fix -->
+  <remove-project name="apps_benchmarks_coremark" />
+  <project path="apps/benchmarks/coremark/coremark" name="apps_benchmarks_coremark"
+           remote="chain01" revision="feat/sf32lb57-vendor-arch" />
+</manifest>

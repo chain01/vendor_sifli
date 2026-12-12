@@ -113,7 +113,9 @@ Diagnostic commands at NSH:
 
 ## Setting Up on Another Machine
 
-For a clean openvela workspace, clone this repo into `vendor/sifli` and apply the needed companion patches from [patches/README.md](patches/README.md) (in particular `patches/nuttx/` and `patches/lvgl/` for `display`/`epic`, plus `patches/bluetooth/` for `bluetooth`).
+All 7 modified repositories are forked under `https://github.com/chain01` on branch `feat/sf32lb57-vendor-arch`:
+- Use [manifests/sf32lb57-local-manifest.xml](manifests/sf32lb57-local-manifest.xml) with `repo` (`repo sync`) to check out all 7 forks automatically, or follow the full step-by-step guide in [docs/DEV_SETUP.md](docs/DEV_SETUP.md).
+- Equivalent standalone git patches are also kept in [patches/README.md](patches/README.md).
 
 ## Build & Pack
 
