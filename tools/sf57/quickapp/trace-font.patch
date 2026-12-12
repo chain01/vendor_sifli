@@ -1,0 +1,23 @@
+--- a/boards/sf32lb57x/sf32lb57-lcd_n16r16_qspi/apps/sf57_qa_font.c
++++ b/boards/sf32lb57x/sf32lb57-lcd_n16r16_qspi/apps/sf57_qa_font.c
+@@ -14,6 +14,7 @@
+ #include <ft2build.h>
+ #include FT_FREETYPE_H
+
++extern void qa_record(unsigned, unsigned);
+ #define SF57_QA_FONT "/etc/data/font/MiSans-Regular.ttf"
+
+ FT_Error __real_FT_New_Face(FT_Library library, const char *path,
+@@ -44,10 +45,12 @@
+           if (mapped && FT_New_Memory_Face(library, (const FT_Byte *)base,
+                                            (FT_Long)st.st_size, index, face) == 0)
+             {
++              qa_record(25, base);
+               return 0;
+             }
+         }
+     }
+
++  qa_record(26, path && strcmp(path, SF57_QA_FONT) == 0);
+   return __real_FT_New_Face(library, path, index, face);
+ }

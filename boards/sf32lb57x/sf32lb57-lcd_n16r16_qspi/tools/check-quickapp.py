@@ -34,7 +34,7 @@ def check(out):
                    "SF57_LCD_AUDIO")
         extra = ("jse_system_brightness_initFeature", "jse_system_storage_initFeature",
                  "sf57_brightness_register", "uv_db_init", "unqlite_open", "sf57_input_tap",
-                 "__wrap_lv_display_send_event")
+                 "__wrap_lv_display_send_event", "__wrap_FT_New_Face", "FT_New_Memory_Face")
         require('CONFIG_FEATURE_SYSTEM_STORAGE_PATH="/data/quickapp"' in cfg,
                 "writable app data root")
         glue = (out / "jidl_generated/jidl/storage.cpp").read_text()

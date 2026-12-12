@@ -4,6 +4,8 @@
 
 要在 LCD 上测量接口和控件，请使用[性能实验室](SF57_QUICKAPP_BENCH.md)。
 
+五应用菜单、JS 预编译、页面分段计时和实板数据见[页面性能工具](../tools/sf57/quickapp/README.md)。
+
 ## 上游变更
 
 黄山派的快应用提交位于 [dev-ai-contest-2026](https://github.com/open-vela/vendor_sifli/tree/dev-ai-contest-2026)，目标为 SF32LB52。57 的移植保留现有板级驱动、启动链和 NOR 分区。
@@ -54,6 +56,12 @@ export PORT=/dev/ttyACM0  # 换成实际 LCD 串口
 首个有内容的画面会整屏重绘一次。应用主动显示纯色背景且没有子控件时，最长等待 1500 ms 后允许刷新，直至检测到内容再恢复保护。计时从第一次发现空屏开始，在下一次刷新时判定。只有空容器、透明控件或应用自己绘制的白页会按正常页面处理。此逻辑只在 SF57 LCD 快应用配置启用，不影响墨水屏。
 
 可运行 `python3 vendor/sifli/tools/sf57/tests/sf57_qa_refresh.py` 检查刷新事件、隐藏控件、超时、时钟回绕和显示设备隔离。升级 LVGL 后需确认 `_lv_inv_area(disp, NULL)` 仍然清空失效区，并且空帧仍派发 `LV_EVENT_REFR_READY`。
+
+### 内置字体和 JS 模块
+
+LCD 快应用在 FreeType 打开内置 MiSans-Regular.ttf 时查询 ROMFS 文件的 XIP 地址。确认整段位于 HCPU 只读镜像区后，FreeType 直接从 NOR 读取字形。文件未映射、地址越界、其他字体或创建失败时仍使用原文件接口。未改变 LCD 时钟、堆大小和分区。可在主机执行 python3 vendor/sifli/tools/sf57/tests/sf57_qa_font.py 验证边界条件与回退路径。
+
+本版本运行时优先加载 app.jsc 和页面同名的 .jsc。仅使用与固件同源、同字节码格式的 QuickJS 从受信任源码生成。升级引擎时须重新编译。当前应用打包仍需保留 app.js，普通 JS 应用构建方式不变。移除预编译模块时需一并恢复对应页面的 JS 源文件。
 
 ## JS 接口与自测
 

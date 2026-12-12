@@ -1,0 +1,145 @@
+diff --git a/boards/sf32lb57x/sf32lb57-lcd_n16r16_qspi/apps/sf57_lvinput.c b/boards/sf32lb57x/sf32lb57-lcd_n16r16_qspi/apps/sf57_lvinput.c
+index c417428..61366bf 100644
+--- a/boards/sf32lb57x/sf32lb57-lcd_n16r16_qspi/apps/sf57_lvinput.c
++++ b/boards/sf32lb57x/sf32lb57-lcd_n16r16_qspi/apps/sf57_lvinput.c
+@@ -17,6 +17,62 @@
+ #include <uv.h>
+ #include <nuttx/clock.h>
+ static atomic_uint g_release_ms;
++/* Test image only. Store monotonic events in RAM. The LCD worker and
++ * UI task can emit concurrently. Read only after quiescence. */
++extern uint64_t sf57_bench_us(void);
++volatile uint32_t qa_perf[192][3];
++static atomic_uint perf_idx;
++static atomic_bool last_tile;
++static unsigned pixels;
++void qa_record(unsigned tag, unsigned arg)
++{
++  uint32_t now = sf57_bench_us();
++  unsigned n = atomic_fetch_add(&perf_idx, 1);
++  if (n >= 192) return;
++  qa_perf[n][0] = now;
++  qa_perf[n][1] = tag;
++  qa_perf[n][2] = arg;
++}
++void qa_written(int result)
++{
++  if (atomic_exchange(&last_tile, false)) qa_record(19, result);
++}
++static void qa_event(lv_event_t *e)
++{
++  lv_display_t *d = lv_event_get_target(e);
++  switch (lv_event_get_code(e))
++    {
++      case LV_EVENT_REFR_START: qa_record(15,0); break;
++      case LV_EVENT_RENDER_START:
++        pixels = 0;
++        qa_record(17,lv_obj_get_child_count(lv_display_get_screen_active(d)));
++        break;
++      case LV_EVENT_FLUSH_START:
++        {
++          lv_area_t *area = lv_event_get_param(e);
++          pixels += lv_area_get_width(area)*lv_area_get_height(area);
++          if (lv_display_flush_is_last(d)) atomic_store(&last_tile,true);
++        }
++        break;
++      case LV_EVENT_RENDER_READY: qa_record(18,pixels); break;
++      default: break;
++    }
++}
++#define EVENT(fn,tag) void __real_##fn(void*); \
++void __wrap_##fn(void *p) { qa_record(tag,0); __real_##fn(p); }
++EVENT(_ZN5ferry4Page4hideEv,4)
++EVENT(_ZN5ferry4Page13requestOnShowEv,5)
++EVENT(_ZN5ferry4Page4showEv,6)
++#define PROF(fn,tag,ret,args,call,arg) ret __real_##fn args; \
++ret __wrap_##fn args { qa_record(tag,arg); ret output = __real_##fn call; \
++qa_record(tag+1,0); return output; }
++PROF(_ZN5ferry10PageLoader10createPageERKNS_8PageInfoE,7,void *,(void *p,void *i),(p,i),0)
++PROF(JS_Eval,9,uint64_t,(void *ctx,const char *b,size_t n,const char *file,int flags),(ctx,b,n,file,flags),n)
++PROF(JS_ReadObject,11,uint64_t,(void *ctx,const uint8_t *b,size_t n,int flags),(ctx,b,n,flags),n)
++PROF(JS_EvalFunction,13,uint64_t,(void *ctx,uint64_t v),(ctx,v),0)
++PROF(_ZN5ferry13loadPageStyleEP9JSContextPKcyPNS_5style12StyleManagerEb,21,uint32_t,(void *ctx,const char *p,uint64_t val,void *st,bool a),(ctx,p,val,st,a),0)
++PROF(_ZN3ash6Bundle4LoadERKNSt3__112basic_stringIcNS1_11char_traitsIcEENS1_9allocatorIcEEEEPNS0_4DataEj,23,uint32_t,(void *p,void *path,void *data,unsigned f),(p,path,data,f),0)
++
+
+ /* QuickApp can detach the outgoing page one refresh before it attaches
+  * the new one. Leave the LCD's GRAM alone during that gap. No extra
+@@ -71,6 +127,7 @@ static void page_refresh_start(lv_display_t *disp)
+
+       if (lv_tick_elaps(g_page.since) < PAGE_WAIT_MS)
+         {
++          qa_record(20,0);
+           _lv_inv_area(disp, NULL);
+           lv_display_enable_invalidation(disp, false);
+           g_page.suspended = true;
+@@ -101,6 +158,7 @@ lv_result_t __wrap_lv_display_send_event(lv_display_t *disp,
+       if (code == LV_EVENT_REFR_START)
+         {
+           lv_result_t ret = __real_lv_display_send_event(disp, code, param);
++          qa_record(16,0);
+           if (ret == LV_RESULT_OK) page_refresh_start(disp);
+           return ret;
+         }
+@@ -195,6 +253,7 @@ static void pointer_event(lv_event_t *e)
+   else if (lv_event_get_code(e) == LV_EVENT_RELEASED)
+     {
+ #ifdef CONFIG_QUICKAPP
++      qa_record(2,0);
+       g_release_ms = TICK2MSEC(clock_systime_ticks());
+ #endif
+       g_releases++;
+@@ -268,6 +327,7 @@ void lv_nuttx_init_custom(const lv_nuttx_dsc_t *dsc, lv_nuttx_result_t *result)
+ #if defined(CONFIG_QUICKAPP) && defined(CONFIG_FEATURE_SYSTEM_BRIGHTNESS)
+   extern void sf57_brightness_register(void);
+   sf57_brightness_register();
++  lv_display_add_event_cb(disp,qa_event,LV_EVENT_ALL,NULL);
+ #endif
+
+   lv_indev_t *tp = dsc->input_path ?
+diff --git a/boards/sf32lb57x/sf32lb57-lcd_n16r16_qspi/apps/sf57_qa_picker.c b/boards/sf32lb57x/sf32lb57-lcd_n16r16_qspi/apps/sf57_qa_picker.c
+index da13f8e..33e4653 100644
+--- a/boards/sf32lb57x/sf32lb57-lcd_n16r16_qspi/apps/sf57_qa_picker.c
++++ b/boards/sf32lb57x/sf32lb57-lcd_n16r16_qspi/apps/sf57_qa_picker.c
+@@ -195,6 +195,8 @@ int __wrap_vapp_main(int argc, char **argv)
+     {
+       char *args[] = {argv[0], rows[choice].uri, NULL};
+       printf("SF57PICK launch %s\n", args[1]);
++      extern void qa_record(unsigned, unsigned);
++      qa_record(1,0);
+       result = __real_vapp_main(2, args);
+     }
+
+diff --git a/boards/sf32lb57x/sf32lb57-lcd_n16r16_qspi/quickapp_features/bench_probe.c b/boards/sf32lb57x/sf32lb57-lcd_n16r16_qspi/quickapp_features/bench_probe.c
+index 88e7533..fea5707 100644
+--- a/boards/sf32lb57x/sf32lb57-lcd_n16r16_qspi/quickapp_features/bench_probe.c
++++ b/boards/sf32lb57x/sf32lb57-lcd_n16r16_qspi/quickapp_features/bench_probe.c
+@@ -74,6 +74,8 @@ int __wrap_sf57_lcdc_blit(uint32_t cmd, const uint16_t *src, unsigned int w,
+   uint64_t start = sf57_bench_us();
+   int ret = __real_sf57_lcdc_blit(cmd, src, w, h, stride);
+   uint64_t end = sf57_bench_us();
++  extern void qa_written(int);
++  qa_written(ret);
+   pthread_mutex_lock(&g_lock);
+   if (ret == 0)
+     {
+diff --git a/boards/sf32lb57x/sf32lb57-lcd_n16r16_qspi/src/quickapp.cmake b/boards/sf32lb57x/sf32lb57-lcd_n16r16_qspi/src/quickapp.cmake
+index 933ec2e..99b4d2d 100644
+--- a/boards/sf32lb57x/sf32lb57-lcd_n16r16_qspi/src/quickapp.cmake
++++ b/boards/sf32lb57x/sf32lb57-lcd_n16r16_qspi/src/quickapp.cmake
+@@ -169,3 +169,15 @@ else()
+   configure_file("${font}" "${qa_data}/font/MiSans-Regular.ttf" COPYONLY)
+ endif()
+ list(APPEND romfs_assets "${qa_data}/font/MiSans-Regular.ttf")
++
++target_link_options(nuttx PRIVATE
++  -Wl,--wrap=_ZN5ferry4Page4hideEv
++  -Wl,--wrap=_ZN5ferry4Page13requestOnShowEv
++  -Wl,--wrap=_ZN5ferry4Page4showEv
++  -Wl,--wrap=_ZN5ferry10PageLoader10createPageERKNS_8PageInfoE
++  -Wl,--wrap=JS_Eval
++  -Wl,--wrap=JS_ReadObject
++  -Wl,--wrap=JS_EvalFunction
++  -Wl,--wrap=_ZN5ferry13loadPageStyleEP9JSContextPKcyPNS_5style12StyleManagerEb
++  -Wl,--wrap=_ZN3ash6Bundle4LoadERKNSt3__112basic_stringIcNS1_11char_traitsIcEENS1_9allocatorIcEEEEPNS0_4DataEj
++)

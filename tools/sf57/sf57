@@ -152,7 +152,7 @@ case "${1:-help}" in
     hostcheck)
         rc=0
         for t in accel acpu bus timer tsen adc rtc_alarm wdt1 regression input epd epd_pack \
-                 tcon audio audioctl qa_audio dma_cyclic sd sd_dma sd_hs wifi; do
+                 tcon audio audioctl qa_audio qa_refresh qa_font dma_cyclic sd sd_dma sd_hs wifi; do
             if python3 -B "$root/tests/sf57_$t.py" >"$logs/host-$t.log" 2>&1; then
                 echo "PASS $t"
             else

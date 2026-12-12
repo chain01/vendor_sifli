@@ -23,7 +23,7 @@ sf57=vendor/sifli/tools/sf57/sf57
 "$sf57" verify phase2
 ```
 
-`hostcheck` 运行 21 项 Python 离线测试，检测到 Node.js 时另测快应用性能用例，可用 `python3 -B vendor/sifli/tools/sf57/tests/sf57_epd_pack.py` 单独检查分区和串口保护。请勿批量执行所有 Python 文件，部分脚本用于实板或局域网测试。
+`hostcheck` 运行 23 项 Python 离线测试，检测到 Node.js 时另测快应用性能用例，可用 `python3 -B vendor/sifli/tools/sf57/tests/sf57_epd_pack.py` 单独检查分区和串口保护。请勿批量执行所有 Python 文件，部分脚本用于实板或局域网测试。
 
 `build` 使用 CMake 并自动校验。已有产物可用 `verify` 重新导出、打包并逐文件比较。镜像位于 `cmake_out/sf57-<配置>/images/`。日志、NOR 备份和缓存保存在本工具目录下的 `logs/` 和 `.cache/`，Git 会忽略这些文件。
 
