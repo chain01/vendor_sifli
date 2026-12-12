@@ -1,0 +1,25 @@
+From 7facffa80e8f04c733b9cf23678e43b4c1fb624e Mon Sep 17 00:00:00 2001
+From: openvela <openvela@localhost>
+Date: Wed, 9 Dec 2026 17:55:28 +0800
+Subject: [PATCH] coremark: restore the EEMBC checksum for the list workload
+
+---
+ core_list_join.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/core_list_join.c b/core_list_join.c
+index 849934e..5d76b4d 100644
+--- a/core_list_join.c
++++ b/core_list_join.c
+@@ -589,7 +589,7 @@ core_list_mergesort(list_head *list, list_cmp cmp, core_results *res)
+         /* Otherwise repeat, merging lists twice the size */
+         insize *= 2;
+     }
+-#if defined(COMPILER_REQUIRES_SORT_RETURN) && COMPILER_REQUIRES_SORT_RETURN
++#if COMPILER_REQUIRES_SORT_RETURN
+     return list;
+ #endif
+ }
+-- 
+2.53.0
+

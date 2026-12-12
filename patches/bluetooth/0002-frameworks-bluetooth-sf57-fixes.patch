@@ -1,0 +1,589 @@
+diff --git a/service/ipc/socket/src/bt_socket_client.c b/service/ipc/socket/src/bt_socket_client.c
+index 29204131..5d3f80b7 100644
+--- a/service/ipc/socket/src/bt_socket_client.c
++++ b/service/ipc/socket/src/bt_socket_client.c
+@@ -72,7 +72,18 @@ typedef struct _work_msg {
+  * Private Functions
+  ****************************************************************************/
+ 
+-typedef void (*bt_socket_callback_t)(void*, int, bt_instance_t*, bt_message_packet_t*);
++typedef int (*bt_socket_callback_t)(service_poll_t*, int, bt_instance_t*, bt_message_packet_t*, bool);
++
++static bool bt_socket_code_is(uint32_t code, uint32_t type)
++{
++    if (BT_IPC_GET_GROUP(code) != BT_IPC_CODE_GROUP_LEGACY)
++        return BT_IPC_CODE_CHECK_TYPE(code, type);
++
++    if (type == BT_IPC_CODE_TYPE_COMMAND)
++        return BT_IPC_CODE_CHECK_RANGE(code, BT_MESSAGE_START, BT_MESSAGE_END);
++
++    return BT_IPC_CODE_CHECK_RANGE(code, BT_CALLBACK_START, BT_CALLBACK_END);
++}
+ 
+ static void bt_socket_client_callback_process(bt_instance_t* ins, bt_message_packet_t* packet, bool is_async)
+ {
+@@ -81,65 +92,65 @@ static void bt_socket_client_callback_process(bt_instance_t* ins, bt_message_pac
+         uint32_t end;
+         bt_socket_callback_t callback;
+     } callback_map[] = {
+-        { BT_ADAPTER_CALLBACK_START, BT_ADAPTER_CALLBACK_END, (bt_socket_callback_t)bt_socket_client_adapter_callback },
+-        { BT_IPC_CODE_CALLBACK_ADAPTER_BEGIN, BT_IPC_CODE_CALLBACK_ADAPTER_END, (bt_socket_callback_t)bt_socket_client_adapter_callback },
++        { BT_ADAPTER_CALLBACK_START, BT_ADAPTER_CALLBACK_END, bt_socket_client_adapter_callback },
++        { BT_IPC_CODE_CALLBACK_ADAPTER_BEGIN, BT_IPC_CODE_CALLBACK_ADAPTER_END, bt_socket_client_adapter_callback },
+ #ifdef CONFIG_BLUETOOTH_HFP_AG
+-        { BT_HFP_AG_CALLBACK_START, BT_HFP_AG_CALLBACK_END, (bt_socket_callback_t)bt_socket_client_hfp_ag_callback },
+-        { BT_IPC_CODE_CALLBACK_HFP_AG_BEGIN, BT_IPC_CODE_CALLBACK_HFP_AG_END, (bt_socket_callback_t)bt_socket_client_hfp_ag_callback },
++        { BT_HFP_AG_CALLBACK_START, BT_HFP_AG_CALLBACK_END, bt_socket_client_hfp_ag_callback },
++        { BT_IPC_CODE_CALLBACK_HFP_AG_BEGIN, BT_IPC_CODE_CALLBACK_HFP_AG_END, bt_socket_client_hfp_ag_callback },
+ #endif
+ #ifdef CONFIG_BLUETOOTH_HFP_HF
+-        { BT_HFP_HF_CALLBACK_START, BT_HFP_HF_CALLBACK_END, (bt_socket_callback_t)bt_socket_client_hfp_hf_callback },
+-        { BT_IPC_CODE_CALLBACK_HFP_HF_BEGIN, BT_IPC_CODE_CALLBACK_HFP_HF_END, (bt_socket_callback_t)bt_socket_client_hfp_hf_callback },
++        { BT_HFP_HF_CALLBACK_START, BT_HFP_HF_CALLBACK_END, bt_socket_client_hfp_hf_callback },
++        { BT_IPC_CODE_CALLBACK_HFP_HF_BEGIN, BT_IPC_CODE_CALLBACK_HFP_HF_END, bt_socket_client_hfp_hf_callback },
+ #endif
+ #ifdef CONFIG_BLUETOOTH_A2DP_SINK
+-        { BT_A2DP_SINK_CALLBACK_START, BT_A2DP_SINK_CALLBACK_END, (bt_socket_callback_t)bt_socket_client_a2dp_sink_callback },
+-        { BT_IPC_CODE_CALLBACK_A2DP_SINK_BEGIN, BT_IPC_CODE_CALLBACK_A2DP_SINK_END, (bt_socket_callback_t)bt_socket_client_a2dp_sink_callback },
++        { BT_A2DP_SINK_CALLBACK_START, BT_A2DP_SINK_CALLBACK_END, bt_socket_client_a2dp_sink_callback },
++        { BT_IPC_CODE_CALLBACK_A2DP_SINK_BEGIN, BT_IPC_CODE_CALLBACK_A2DP_SINK_END, bt_socket_client_a2dp_sink_callback },
+ #endif
+ #ifdef CONFIG_BLUETOOTH_A2DP_SOURCE
+-        { BT_A2DP_SOURCE_CALLBACK_START, BT_A2DP_SOURCE_CALLBACK_END, (bt_socket_callback_t)bt_socket_client_a2dp_source_callback },
+-        { BT_IPC_CODE_CALLBACK_A2DP_SRC_BEGIN, BT_IPC_CODE_CALLBACK_A2DP_SRC_END, (bt_socket_callback_t)bt_socket_client_a2dp_sink_callback },
++        { BT_A2DP_SOURCE_CALLBACK_START, BT_A2DP_SOURCE_CALLBACK_END, bt_socket_client_a2dp_source_callback },
++        { BT_IPC_CODE_CALLBACK_A2DP_SRC_BEGIN, BT_IPC_CODE_CALLBACK_A2DP_SRC_END, bt_socket_client_a2dp_source_callback },
+ #endif
+ #ifdef CONFIG_BLUETOOTH_AVRCP_TARGET
+-        { BT_AVRCP_TARGET_CALLBACK_START, BT_AVRCP_TARGET_CALLBACK_END, (bt_socket_callback_t)bt_socket_client_avrcp_target_callback },
+-        { BT_IPC_CODE_CALLBACK_AVRCP_TG_BEGIN, BT_IPC_CODE_CALLBACK_AVRCP_TG_END, (bt_socket_callback_t)bt_socket_client_avrcp_target_callback },
++        { BT_AVRCP_TARGET_CALLBACK_START, BT_AVRCP_TARGET_CALLBACK_END, bt_socket_client_avrcp_target_callback },
++        { BT_IPC_CODE_CALLBACK_AVRCP_TG_BEGIN, BT_IPC_CODE_CALLBACK_AVRCP_TG_END, bt_socket_client_avrcp_target_callback },
+ #endif
+ #ifdef CONFIG_BLUETOOTH_BLE_ADV
+-        { BT_ADVERTISER_CALLBACK_START, BT_ADVERTISER_CALLBACK_END, (bt_socket_callback_t)bt_socket_client_advertiser_callback },
+-        { BT_IPC_CODE_CALLBACK_BLE_ADVERTISER_BEGIN, BT_IPC_CODE_CALLBACK_BLE_ADVERTISER_END, (bt_socket_callback_t)bt_socket_client_advertiser_callback },
++        { BT_ADVERTISER_CALLBACK_START, BT_ADVERTISER_CALLBACK_END, bt_socket_client_advertiser_callback },
++        { BT_IPC_CODE_CALLBACK_BLE_ADVERTISER_BEGIN, BT_IPC_CODE_CALLBACK_BLE_ADVERTISER_END, bt_socket_client_advertiser_callback },
+ #endif
+ #ifdef CONFIG_BLUETOOTH_BLE_SCAN
+-        { BT_SCAN_CALLBACK_START, BT_SCAN_CALLBACK_END, (bt_socket_callback_t)bt_socket_client_scan_callback },
+-        { BT_IPC_CODE_CALLBACK_BLE_SCAN_BEGIN, BT_IPC_CODE_CALLBACK_BLE_SCAN_END, (bt_socket_callback_t)bt_socket_client_scan_callback },
++        { BT_SCAN_CALLBACK_START, BT_SCAN_CALLBACK_END, bt_socket_client_scan_callback },
++        { BT_IPC_CODE_CALLBACK_BLE_SCAN_BEGIN, BT_IPC_CODE_CALLBACK_BLE_SCAN_END, bt_socket_client_scan_callback },
+ #endif
+ #ifdef CONFIG_BLUETOOTH_GATT_CLIENT
+-        { BT_GATT_CLIENT_CALLBACK_START, BT_GATT_CLIENT_CALLBACK_END, (bt_socket_callback_t)bt_socket_client_gattc_callback },
+-        { BT_IPC_CODE_CALLBACK_GATTC_BEGIN, BT_IPC_CODE_CALLBACK_GATTC_END, (bt_socket_callback_t)bt_socket_client_gattc_callback },
++        { BT_GATT_CLIENT_CALLBACK_START, BT_GATT_CLIENT_CALLBACK_END, bt_socket_client_gattc_callback },
++        { BT_IPC_CODE_CALLBACK_GATTC_BEGIN, BT_IPC_CODE_CALLBACK_GATTC_END, bt_socket_client_gattc_callback },
+ #endif
+ #ifdef CONFIG_BLUETOOTH_GATT_SERVER
+-        { BT_GATT_SERVER_CALLBACK_START, BT_GATT_SERVER_CALLBACK_END, (bt_socket_callback_t)bt_socket_client_gatts_callback },
+-        { BT_IPC_CODE_CALLBACK_GATTS_BEGIN, BT_IPC_CODE_CALLBACK_GATTS_END, (bt_socket_callback_t)bt_socket_client_gatts_callback },
++        { BT_GATT_SERVER_CALLBACK_START, BT_GATT_SERVER_CALLBACK_END, bt_socket_client_gatts_callback },
++        { BT_IPC_CODE_CALLBACK_GATTS_BEGIN, BT_IPC_CODE_CALLBACK_GATTS_END, bt_socket_client_gatts_callback },
+ #endif
+ #ifdef CONFIG_BLUETOOTH_SPP
+-        { BT_SPP_CALLBACK_START, BT_SPP_CALLBACK_END, (bt_socket_callback_t)bt_socket_client_spp_callback },
+-        { BT_IPC_CODE_CALLBACK_SPP_BEGIN, BT_IPC_CODE_CALLBACK_SPP_END, (bt_socket_callback_t)bt_socket_client_spp_callback },
++        { BT_SPP_CALLBACK_START, BT_SPP_CALLBACK_END, bt_socket_client_spp_callback },
++        { BT_IPC_CODE_CALLBACK_SPP_BEGIN, BT_IPC_CODE_CALLBACK_SPP_END, bt_socket_client_spp_callback },
+ #endif
+ #ifdef CONFIG_BLUETOOTH_PAN
+-        { BT_PAN_CALLBACK_START, BT_PAN_CALLBACK_END, (bt_socket_callback_t)bt_socket_client_pan_callback },
+-        { BT_IPC_CODE_CALLBACK_PAN_BEGIN, BT_IPC_CODE_CALLBACK_PAN_END, (bt_socket_callback_t)bt_socket_client_pan_callback },
++        { BT_PAN_CALLBACK_START, BT_PAN_CALLBACK_END, bt_socket_client_pan_callback },
++        { BT_IPC_CODE_CALLBACK_PAN_BEGIN, BT_IPC_CODE_CALLBACK_PAN_END, bt_socket_client_pan_callback },
+ #endif
+ #ifdef CONFIG_BLUETOOTH_HID_DEVICE
+-        { BT_HID_DEVICE_CALLBACK_START, BT_HID_DEVICE_CALLBACK_END, (bt_socket_callback_t)bt_socket_client_hid_device_callback },
+-        { BT_IPC_CODE_CALLBACK_HID_DEV_BEGIN, BT_IPC_CODE_CALLBACK_HID_DEV_END, (bt_socket_callback_t)bt_socket_client_hid_device_callback },
++        { BT_HID_DEVICE_CALLBACK_START, BT_HID_DEVICE_CALLBACK_END, bt_socket_client_hid_device_callback },
++        { BT_IPC_CODE_CALLBACK_HID_DEV_BEGIN, BT_IPC_CODE_CALLBACK_HID_DEV_END, bt_socket_client_hid_device_callback },
+ #endif
+ #ifdef CONFIG_BLUETOOTH_L2CAP
+-        { BT_L2CAP_CALLBACK_START, BT_L2CAP_CALLBACK_END, (bt_socket_callback_t)bt_socket_client_l2cap_callback },
+-        { BT_IPC_CODE_CALLBACK_L2CAP_BEGIN, BT_IPC_CODE_CALLBACK_L2CAP_END, (bt_socket_callback_t)bt_socket_client_l2cap_callback },
++        { BT_L2CAP_CALLBACK_START, BT_L2CAP_CALLBACK_END, bt_socket_client_l2cap_callback },
++        { BT_IPC_CODE_CALLBACK_L2CAP_BEGIN, BT_IPC_CODE_CALLBACK_L2CAP_END, bt_socket_client_l2cap_callback },
+ #endif
+     };
+ 
+     for (size_t i = 0; i < sizeof(callback_map) / sizeof(callback_map[0]); ++i) {
+         if (BT_IPC_CODE_CHECK_RANGE(packet->code, callback_map[i].start, callback_map[i].end)) {
+-            callback_map[i].callback(NULL, -1, ins, packet);
++            callback_map[i].callback(NULL, -1, ins, packet, is_async);
+             return;
+         }
+     }
+@@ -251,14 +262,14 @@ static int bt_socket_client_receive(uv_poll_t* poll, int fd, void* userdata)
+         ins->offset = 0;
+     }
+ 
+-    if (packet->code > BT_MESSAGE_START && packet->code < BT_MESSAGE_END) {
++    if (bt_socket_code_is(packet->code, BT_IPC_CODE_TYPE_COMMAND)) {
+         if (ins->cpacket == NULL)
+             return BT_STATUS_SUCCESS;
+ 
+         memcpy(ins->cpacket, packet, sizeof(*packet));
+         uv_sem_post(&ins->message_processed);
+         return BT_STATUS_SUCCESS;
+-    } else if (packet->code > BT_CALLBACK_START && packet->code < BT_CALLBACK_END) {
++    } else if (bt_socket_code_is(packet->code, BT_IPC_CODE_TYPE_CALLBACK)) {
+         bt_client_msg_t* msg = malloc(sizeof(*msg));
+         if (!msg)
+             return BT_STATUS_NOMEM;
+@@ -570,17 +581,17 @@ static int bt_socket_async_client_handle_packet(bt_instance_t* ins, bt_message_p
+ {
+     bt_socket_async_client_t* priv = ins->priv;
+ 
+-    if (packet->code > BT_MESSAGE_START && packet->code < BT_MESSAGE_END) {
++    if (bt_socket_code_is(packet->code, BT_IPC_CODE_TYPE_COMMAND)) {
+         bt_message_context_t* ctx = (bt_message_context_t*)(uintptr_t)packet->context;
+-        bt_message_context_t* head = bt_list_node(bt_list_head(priv->pending_queue));
+-
+-        assert(head == ctx);
++        bt_list_node_t* head = bt_list_head(priv->pending_queue);
++        if (!ctx || !head || bt_list_node(head) != ctx)
++            return BT_STATUS_PARM_INVALID;
+ 
+-        if (ctx && ctx->reply_cb)
++        if (ctx->reply_cb)
+             ctx->reply_cb(ins, packet, ctx->cb, ctx->userdata);
+ 
+-        bt_list_remove_node(priv->pending_queue, bt_list_head(priv->pending_queue));
+-    } else if (packet->code > BT_CALLBACK_START && packet->code < BT_CALLBACK_END) {
++        bt_list_remove_node(priv->pending_queue, head);
++    } else if (bt_socket_code_is(packet->code, BT_IPC_CODE_TYPE_CALLBACK)) {
+         bt_socket_client_callback_process(ins, packet, true);
+     } else {
+         assert(0);
+diff --git a/service/stacks/zephyr/sal_gatt_server_interface.c b/service/stacks/zephyr/sal_gatt_server_interface.c
+index 5146fd50..b7aacdeb 100644
+--- a/service/stacks/zephyr/sal_gatt_server_interface.c
++++ b/service/stacks/zephyr/sal_gatt_server_interface.c
+@@ -285,7 +285,7 @@ static ssize_t read_value(struct bt_conn* conn, const struct bt_gatt_attr* attr,
+         return BT_GATT_ERR(BT_ATT_ERR_UNLIKELY);
+     }
+ 
+-    element = (gatt_element_t*)attr->user_data;
++    element = ((struct gatt_user_data*)attr->user_data)->element;
+ 
+     bt_sal_get_remote_address(conn, &addr);
+ 
+@@ -308,7 +308,7 @@ static ssize_t write_value(struct bt_conn* conn, const struct bt_gatt_attr* attr
+         return BT_GATT_ERR(BT_ATT_ERR_UNLIKELY);
+     }
+ 
+-    element = (gatt_element_t*)attr->user_data;
++    element = ((struct gatt_user_data*)attr->user_data)->element;
+ 
+     if (flags & GATT_WRITE_FLAGS_RELIABLE_WRITE) {
+         BT_LOGE("%s, reliable write is not supported", __func__);
+@@ -700,6 +700,7 @@ static int alloc_characteristic(struct add_characteristic* ch)
+ {
+     struct bt_gatt_attr *attr_chrc, *attr_value;
+     struct bt_gatt_chrc* chrc_data;
++    struct gatt_user_data user_data = { .element = ch->element };
+ 
+     /* Add Characteristic Declaration */
+     attr_chrc = gatt_db_add(&(struct bt_gatt_attr)BT_GATT_ATTRIBUTE(BT_UUID_GATT_CHRC, BT_GATT_PERM_READ, bt_gatt_attr_read_chrc, NULL, (&(struct bt_gatt_chrc) {})), sizeof(*chrc_data));
+@@ -712,7 +713,10 @@ static int alloc_characteristic(struct add_characteristic* ch)
+         return -EINVAL;
+     }
+ 
+-    attr_value = gatt_db_add(&(struct bt_gatt_attr)BT_GATT_ATTRIBUTE(ch->uuid, ch->permissions & GATT_PERM_MASK, read_value, write_value, ch->element), 0);
++    /* The database owns this wrapper. The service owns the element. */
++    attr_value = gatt_db_add(&(struct bt_gatt_attr)BT_GATT_ATTRIBUTE(ch->uuid,
++        ch->permissions & GATT_PERM_MASK, read_value, write_value, &user_data),
++        sizeof(user_data));
+     if (!attr_value) {
+         BT_LOGE("%s, attr_value allocation failed", __func__);
+         return -EINVAL;
+@@ -1687,7 +1691,7 @@ static void send_indication_result(struct bt_conn* conn, struct bt_gatt_indicate
+         return;
+     }
+ 
+-    element = (gatt_element_t*)params->attr->user_data;
++    element = ((struct gatt_user_data*)params->attr->user_data)->element;
+ 
+     if (!element) {
+         BT_LOGE("%s, element is NULL", __func__);
+diff --git a/tools/spp.c b/tools/spp.c
+index fed946bd..45732a7e 100644
+--- a/tools/spp.c
++++ b/tools/spp.c
+@@ -20,14 +20,13 @@
+ #include "bt_spp.h"
+ #include "bt_tools.h"
+ #include "bt_uuid.h"
+-#include "euv_pty.h"
++#include "euv_pipe.h"
+ #include "uv_thread_loop.h"
+ 
+ typedef struct {
+     struct list_node node;
+-    euv_pty_t* pty;
+-    int fd;
+-    int port;
++    euv_pipe_t* pipe;
++    uint16_t port;
+ } spp_device_t;
+ 
+ typedef struct {
+@@ -101,7 +100,7 @@ static void usage(void)
+     }
+ }
+ 
+-static spp_device_t* find_pty_by_port(int port)
++static spp_device_t* find_device_by_port(int port)
+ {
+     struct list_node* list = &device_list;
+     struct list_node* node;
+@@ -119,33 +118,15 @@ static spp_device_t* find_pty_by_port(int port)
+     return NULL;
+ }
+ 
+-static spp_device_t* find_pty_by_handle(void* handle)
+-{
+-    struct list_node* list = &device_list;
+-    struct list_node* node;
+-    spp_device_t* device;
+-
+-    list_for_every(list, node)
+-    {
+-        device = (spp_device_t*)node;
+-        if (device->pty == handle) {
+-            return device;
+-        }
+-    }
+-
+-    PRINT("Device not found for handle:%p", handle);
+-    return NULL;
+-}
+-
+-static void bulk_trans_complete(euv_pty_t* handle, uint8_t* buf, int status)
++static void bulk_trans_complete(euv_pipe_t* handle, uint8_t* buf, int status)
+ {
+     transmit_context_t* ctx = &trans_ctx;
+ 
+-    ctx->bulk_count--;
+-    if (ctx->bulk_count)
+-        euv_pty_write(handle, buf, ctx->bulk_length, bulk_trans_complete);
+-    else
+-        free(buf);
++    if (status >= 0 && ctx->handle == handle && --ctx->bulk_count > 0 &&
++        euv_pipe_write(handle, buf, ctx->bulk_length, bulk_trans_complete) == 0)
++        return;
++
++    free(buf);
+ }
+ 
+ static void spp_trans_reset(void)
+@@ -172,7 +153,7 @@ static void speed_test_start(void* cmd)
+ 
+     free(msg);
+ 
+-    device = find_pty_by_port(port);
++    device = find_device_by_port(port);
+     if (!device)
+         return;
+ 
+@@ -180,7 +161,7 @@ static void speed_test_start(void* cmd)
+         PRINT("spp is testing");
+         return;
+     }
+-    ctx->handle = device->pty;
++    ctx->handle = device->pipe;
+     ctx->state = TRANS_SENDING;
+     ctx->bulk_length = 990;
+     ctx->bulk_count = times;
+@@ -188,11 +169,11 @@ static void speed_test_start(void* cmd)
+ 
+     memset(start, 0, sizeof(start));
+     sprintf((char*)start, "START:%" PRIu32 ";", ctx->trans_total_size);
+-    euv_pty_write(device->pty, start, strlen((const char*)start), NULL);
++    euv_pipe_write(device->pipe, start, strlen((const char*)start), NULL);
+     PRINT("transmit start, waiting for %" PRIu32 " bytes transmit done", ctx->trans_total_size);
+ }
+ 
+-static void spp_data_received(euv_pty_t* handle, const uint8_t* buf, ssize_t size)
++static void spp_data_received(euv_pipe_t* handle, const uint8_t* buf, ssize_t size)
+ {
+     transmit_context_t* ctx = &trans_ctx;
+ 
+@@ -203,28 +184,39 @@ static void spp_data_received(euv_pty_t* handle, const uint8_t* buf, ssize_t siz
+ 
+     switch (ctx->state) {
+     case TRANS_IDLE:
+-        if (strncmp((const char*)buf, TRANS_START, strlen(TRANS_START)) == 0) {
++        if ((size_t)size > strlen(TRANS_START) && size < 32 &&
++            buf[size - 1] == ';' && memcmp(buf, TRANS_START, strlen(TRANS_START)) == 0) {
++            char command[32];
++            memcpy(command, buf, size);
++            command[size] = '\0';
+             spp_trans_reset();
+             ctx->handle = handle;
+             ctx->state = TRANS_RECVING;
+-            sscanf((const char*)buf, "START:%" PRIu32 ";", &ctx->trans_total_size);
++            if (sscanf(command, "START:%" SCNu32 ";", &ctx->trans_total_size) != 1) {
++                spp_trans_reset();
++                return;
++            }
+             PRINT("receive start, waiting for %" PRIu32 " bytes transmit done", ctx->trans_total_size);
+-            euv_pty_write(handle, (uint8_t*)TRANS_START_ACK, strlen(TRANS_START_ACK), NULL);
++            euv_pipe_write(handle, (uint8_t*)TRANS_START_ACK, strlen(TRANS_START_ACK), NULL);
+             ctx->start_timestamp = get_timestamp_msec();
+         } else
+             lib_dumpbuffer("spp read", buf, size);
+         break;
+     case TRANS_SENDING:
+-        if (strncmp((const char*)buf, TRANS_EOF, strlen(TRANS_EOF)) == 0) {
++        if ((size_t)size >= strlen(TRANS_EOF) && memcmp(buf, TRANS_EOF, strlen(TRANS_EOF)) == 0) {
+             ctx->end_timestamp = get_timestamp_msec();
+             show_result(ctx->start_timestamp, ctx->end_timestamp, ctx->trans_total_size);
+             spp_trans_reset();
+-        } else if (strncmp((const char*)buf, TRANS_START_ACK, strlen(TRANS_START_ACK)) == 0) {
++        } else if ((size_t)size >= strlen(TRANS_START_ACK) && memcmp(buf, TRANS_START_ACK, strlen(TRANS_START_ACK)) == 0) {
+             sem_post(&spp_send_sem);
+             ctx->bulk_buf = malloc(ctx->bulk_length);
++            if (!ctx->bulk_buf) {
++                spp_trans_reset();
++                return;
++            }
+             memset(ctx->bulk_buf, 0xA5, ctx->bulk_length);
+             ctx->start_timestamp = get_timestamp_msec();
+-            euv_pty_write(handle, ctx->bulk_buf, ctx->bulk_length, bulk_trans_complete);
++            euv_pipe_write(handle, ctx->bulk_buf, ctx->bulk_length, bulk_trans_complete);
+         }
+         break;
+     case TRANS_RECVING:
+@@ -232,7 +224,7 @@ static void spp_data_received(euv_pty_t* handle, const uint8_t* buf, ssize_t siz
+         if (ctx->received_size >= ctx->trans_total_size) {
+             ctx->end_timestamp = get_timestamp_msec();
+             show_result(ctx->start_timestamp, ctx->end_timestamp, ctx->trans_total_size);
+-            euv_pty_write(handle, (uint8_t*)TRANS_EOF, 4, NULL);
++            euv_pipe_write(handle, (uint8_t*)TRANS_EOF, 4, NULL);
+             spp_trans_reset();
+         }
+         break;
+@@ -241,35 +233,22 @@ static void spp_data_received(euv_pty_t* handle, const uint8_t* buf, ssize_t siz
+     }
+ }
+ 
+-static void pty_read_cb(euv_pty_t* handle, const uint8_t* buf, ssize_t size)
++static void pipe_read_cb(euv_pipe_t* pipe, const uint8_t* buf, ssize_t size)
+ {
+     if (size > 0)
+-        spp_data_received(handle, buf, size);
+-    else if (size < 0) {
+-        PRINT("%s read failed, status:%d", __func__, (int)size);
+-        euv_pty_read_stop(handle);
+-        spp_device_t* device = find_pty_by_handle(handle);
+-        if (device == NULL)
+-            return;
+-
+-        euv_pty_close(device->pty);
+-        device->pty = NULL;
+-        list_delete(&device->node);
+-        free(device);
+-    }
++        spp_data_received(pipe, buf, size);
++    else if (size < 0)
++        PRINT("SPP proxy read: %s", uv_strerror(size));
+ }
+ 
+-static void check_resource_release(uint16_t port)
++static void release_device(spp_device_t* device)
+ {
+-    spp_device_t* device;
+-
+-    device = find_pty_by_port(port);
+-    if (device == NULL)
+-        return;
+-
+-    euv_pty_close(device->pty);
+-    device->pty = NULL;
+     list_delete(&device->node);
++    if (trans_ctx.handle == device->pipe)
++        spp_trans_reset();
++    /* A pending connect callback can still run after disconnection. */
++    device->pipe->data = NULL;
++    euv_pipe_disconnect(device->pipe);
+     free(device);
+ }
+ 
+@@ -281,14 +260,6 @@ static void connection_state_process(void* data)
+     bt_addr_ba2str(&msg->addr, addr_str);
+     PRINT("%s addr:%s, scn: %" PRIx16 ", port: %" PRIx16 ", state:%" PRIu32, __func__, addr_str, msg->scn, msg->port, msg->state);
+ 
+-    if (msg->state == PROFILE_STATE_DISCONNECTED) {
+-        check_resource_release(msg->port);
+-        /**
+-         * Reset the SPP transation ctx when SPP disconnct.
+-         */
+-        spp_trans_reset();
+-    }
+-
+     free(msg);
+ }
+ 
+@@ -308,46 +279,70 @@ static void connection_state_callback(void* handle, bt_address_t* addr, uint16_t
+     do_in_thread_loop(&spp_thread_loop, connection_state_process, (void*)msg);
+ }
+ 
+-static void pty_open_process(void* data)
++static void proxy_connected(euv_pipe_t* pipe, int status, void* arg)
+ {
+-    spp_cmd_t* msg = data;
+-    char addr_str[BT_ADDR_STR_LENGTH] = { 0 };
++    spp_device_t* device = pipe->data;
++    if (!device)
++        return;
+ 
+-    int fd = open(msg->name, O_RDWR | O_NOCTTY | O_CLOEXEC);
+-    if (fd < 0)
++    if (status == 0)
++        status = euv_pipe_read_start(pipe, 2048, pipe_read_cb, NULL);
++    if (status < 0) {
++        PRINT("SPP proxy open: %s", uv_strerror(status));
++        release_device(device);
+         return;
++    }
+ 
+-    bt_addr_ba2str(&msg->addr, addr_str);
++    PRINT("SPP proxy ready, port:%u", device->port);
++}
+ 
+-    PRINT("%s addr:%s, scn:%d, port: %d, name:%s, slave fd:%d", __func__, addr_str, msg->scn, msg->port, msg->name, fd);
+-    spp_device_t* device = malloc(sizeof(spp_device_t));
+-    device->fd = fd;
+-    device->port = msg->port;
+-    free(msg);
+-    device->pty = euv_pty_init(&spp_thread_loop, fd, UV_TTY_MODE_IO);
+-    if (device->pty == NULL) {
+-        free(device);
+-        PRINT("%s pty init error", __func__);
+-        return;
++static void proxy_state_process(void* data)
++{
++    spp_cmd_t* msg = data;
++    spp_device_t* device;
++
++    if (msg->state == SPP_PROXY_STATE_DISCONNECTED) {
++        device = find_device_by_port(msg->port);
++        if (device)
++            release_device(device);
++    } else {
++        device = calloc(1, sizeof(*device));
++        if (device) {
++            device->port = msg->port;
++            device->pipe = euv_pipe_connect(&spp_thread_loop, msg->name, proxy_connected, NULL);
++            if (device->pipe) {
++                device->pipe->data = device;
++                list_add_tail(&device_list, &device->node);
++            } else {
++                free(device);
++                PRINT("SPP proxy connect failed");
++            }
++        }
+     }
+ 
+-    list_add_tail(&device_list, &device->node);
+-    euv_pty_read_start(device->pty, 2048, pty_read_cb);
++    free(msg);
+ }
+ 
+-static void pty_open_callback(void* handle, bt_address_t* addr, uint16_t scn, uint16_t port, char* name)
++static void proxy_state_callback(void* handle, bt_address_t* addr, spp_proxy_state_t state,
++    uint16_t scn, uint16_t port, char* name)
+ {
+-    spp_cmd_t* msg = malloc(sizeof(spp_cmd_t));
++    if (state != SPP_PROXY_STATE_CONNECTED && state != SPP_PROXY_STATE_DISCONNECTED)
++        return;
++    size_t length = name ? strlen(name) + 1 : 0;
++    if (state == SPP_PROXY_STATE_CONNECTED && !length)
++        return;
++
++    spp_cmd_t* msg = calloc(1, sizeof(*msg) + length);
+     if (!msg)
+         return;
+ 
+-    msg->handle = handle;
+-    memcpy(&msg->addr, addr, sizeof(bt_address_t));
+-    msg->scn = scn;
++    msg->state = state;
+     msg->port = port;
+-    msg->name = strdup(name);
+-
+-    do_in_thread_loop(&spp_thread_loop, pty_open_process, (void*)msg);
++    if (length) {
++        msg->name = (char*)(msg + 1);
++        memcpy(msg->name, name, length);
++    }
++    do_in_thread_loop(&spp_thread_loop, proxy_state_process, msg);
+ }
+ 
+ static int start_server_cmd(void* handle, int argc, char* argv[])
+@@ -454,7 +449,7 @@ static void spp_disconnect(void* data)
+     spp_cmd_t* msg = data;
+     bt_address_t addr;
+ 
+-    device = find_pty_by_port(msg->port);
++    device = find_device_by_port(msg->port);
+     if (device == NULL) {
+         free(data);
+         return;
+@@ -484,7 +479,7 @@ static int disconnect_cmd(void* handle, int argc, char* argv[])
+     return CMD_OK;
+ }
+ 
+-static void write_complete(euv_pty_t* handle, uint8_t* buf, int status)
++static void write_complete(euv_pipe_t* handle, uint8_t* buf, int status)
+ {
+     free(buf);
+ }
+@@ -494,16 +489,17 @@ static void spp_write(void* data)
+     spp_device_t* device;
+     spp_cmd_t* msg = data;
+ 
+-    device = find_pty_by_port(msg->port);
++    device = find_device_by_port(msg->port);
+     if (!device)
+         goto error;
+ 
+-    if (trans_ctx.handle == device->pty) {
++    if (trans_ctx.handle == device->pipe) {
+         PRINT("spp is testing");
+         goto error;
+     }
+ 
+-    euv_pty_write(device->pty, msg->buf, msg->len, write_complete);
++    if (euv_pipe_write(device->pipe, msg->buf, msg->len, write_complete) < 0)
++        goto error;
+     free(msg);
+     return;
+ 
+@@ -575,9 +571,9 @@ static int dump_cmd(void* handle, int argc, char* argv[])
+ }
+ 
+ static spp_callbacks_t spp_cbs = {
+-    sizeof(spp_callbacks_t),
+-    pty_open_callback,
+-    connection_state_callback,
++    .size = sizeof(spp_callbacks_t),
++    .connection_state_cb = connection_state_callback,
++    .proxy_state_cb = proxy_state_callback,
+ };
+ 
+ int spp_command_init(void* handle)
+@@ -585,7 +581,7 @@ int spp_command_init(void* handle)
+     sem_init(&spp_send_sem, 0, 0);
+     thread_loop_init(&spp_thread_loop);
+     thread_loop_run(&spp_thread_loop, true, "spp_client");
+-    spp_app_handle = bt_spp_register_app_ext(handle, "bttool", SPP_PORT_TYPE_TTY, &spp_cbs);
++    spp_app_handle = bt_spp_register_app_with_name(handle, "bttool", &spp_cbs);
+ 
+     return 0;
+ }

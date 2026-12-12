@@ -1,0 +1,359 @@
+diff --git a/Kconfig b/Kconfig
+index 0188e9d4c..e39f538dd 100644
+--- a/Kconfig
++++ b/Kconfig
+@@ -422,6 +422,10 @@ menu "LVGL configuration"
+ 			bool "Use Sunxi G2D platform"
+ 			default n
+ 
++		config LV_USE_DRAW_EPIC
++			bool "Use SiFli EPIC 2.5D GPU draw unit"
++			default n
++
+ 		config LV_USE_VECTOR_GRAPHIC
+ 			bool "Use Vector Graphic APIs"
+ 			default n
+@@ -1833,6 +1837,22 @@ menu "LVGL configuration"
+ 
+ 		endchoice
+ 
++		config LV_NUTTX_LCD_ASYNC_FLUSH
++			bool "Overlap partial rendering and LCD transfers"
++			depends on LV_USE_NUTTX_LCD && LV_NUTTX_LCD_CUSTOM_BUFFER && !DISABLE_PTHREAD
++			help
++				Use two partial draw buffers and a dedicated thread to write
++				the previous tile while LVGL renders into the other buffer.
++
++		config LV_NUTTX_LCD_STATIC_BUFFER_BYTES
++			int "Static RAM per partial LCD draw buffer (bytes)"
++			depends on LV_USE_NUTTX_LCD && LV_NUTTX_LCD_CUSTOM_BUFFER
++			default 0
++			help
++				Reserve one tile, or two with asynchronous flushing. Other
++				allocations use the heap. This permits drawing into local
++				RAM when the default heap also contains external memory.
++
+ 		config LV_NUTTX_LCD_BUFFER_COUNT
+ 			int
+ 			depends on LV_USE_NUTTX_LCD
+diff --git a/src/drivers/nuttx/lv_nuttx_lcd.c b/src/drivers/nuttx/lv_nuttx_lcd.c
+index a53f4b8f2..d3d9d96f1 100644
+--- a/src/drivers/nuttx/lv_nuttx_lcd.c
++++ b/src/drivers/nuttx/lv_nuttx_lcd.c
+@@ -21,6 +21,12 @@
+ #include <errno.h>
+ #include <fcntl.h>
+ #include <nuttx/lcd/lcd_dev.h>
++#ifdef CONFIG_LV_NUTTX_LCD_ASYNC_FLUSH
++    #include <pthread.h>
++    #include <sched.h>
++    #include <semaphore.h>
++    #include <limits.h>
++#endif
+ 
+ #include "../../../lvgl.h"
+ #include "../../lvgl_private.h"
+@@ -37,8 +43,19 @@ typedef struct {
+     /* fd should be defined at the beginning */
+     int fd;
+     lv_display_t * disp;
++    void * draw_buf;
++    void * draw_buf_2;
+     struct lcddev_area_s area;
+     struct lcddev_area_align_s align_info;
++#ifdef CONFIG_LV_NUTTX_LCD_ASYNC_FLUSH
++    pthread_t worker;
++    sem_t request;
++    sem_t complete;
++    bool async;
++    bool pending;  /* Owned by the LVGL thread */
++    bool stop;     /* Published to worker via request */
++    int io_error;
++#endif
+ } lv_nuttx_lcd_t;
+ 
+ /**********************
+@@ -56,6 +73,18 @@ static void display_release_cb(lv_event_t * e);
+  *  STATIC VARIABLES
+  **********************/
+ 
++#if CONFIG_LV_NUTTX_LCD_STATIC_BUFFER_BYTES > 0
++#ifdef CONFIG_LV_NUTTX_LCD_ASYNC_FLUSH
++    #define STATIC_TILE_COUNT 2
++#else
++    #define STATIC_TILE_COUNT 1
++#endif
++#define TILE_ALIGN (LV_DRAW_BUF_ALIGN > 32 ? LV_DRAW_BUF_ALIGN : 32)
++#define TILE_BYTES LV_ALIGN_UP(CONFIG_LV_NUTTX_LCD_STATIC_BUFFER_BYTES, TILE_ALIGN)
++static uint8_t static_tiles[STATIC_TILE_COUNT][TILE_BYTES] aligned_data(TILE_ALIGN);
++static bool tile_used[STATIC_TILE_COUNT];
++#endif
++
+ /**********************
+  *      MACROS
+  **********************/
+@@ -134,6 +163,79 @@ static void rounder_cb(lv_event_t * e)
+     area->y2 = area->y1 + h - 1;
+ }
+ 
++#ifdef CONFIG_LV_NUTTX_LCD_ASYNC_FLUSH
++static void wait_sem(sem_t * sem)
++{
++    while(sem_wait(sem) < 0 && errno == EINTR) {}
++}
++
++static void * lcd_worker(void * data)
++{
++    lv_nuttx_lcd_t * lcd = data;
++    for(;;) {
++        wait_sem(&lcd->request);
++        if(lcd->stop) break;
++        int ret = ioctl(lcd->fd, LCDDEVIO_PUTAREA, (unsigned long)&lcd->area);
++        lcd->io_error = ret < 0 ? errno : 0;
++        lv_display_flush_ready(lcd->disp);
++        sem_post(&lcd->complete);
++    }
++    return NULL;
++}
++
++static void flush_wait(lv_display_t * disp)
++{
++    lv_nuttx_lcd_t * lcd = lv_display_get_driver_data(disp);
++    if(lcd->pending) {
++        wait_sem(&lcd->complete);
++        lcd->pending = false;
++        if(lcd->io_error) LV_LOG_ERROR("LCD area transfer failed: %d", lcd->io_error);
++    }
++}
++
++static bool start_worker(lv_nuttx_lcd_t * lcd)
++{
++    pthread_attr_t attr;
++    struct sched_param priority;
++    int ret;
++
++    if(sem_init(&lcd->request, 0, 0) != 0) return false;
++    if(sem_init(&lcd->complete, 0, 0) != 0) {
++        sem_destroy(&lcd->request);
++        return false;
++    }
++
++#ifdef CONFIG_PRIORITY_INHERITANCE
++    sem_setprotocol(&lcd->request, SEM_PRIO_NONE);
++    sem_setprotocol(&lcd->complete, SEM_PRIO_NONE);
++#endif
++    ret = pthread_attr_init(&attr);
++    if(ret == 0) {
++        /* Let the worker submit DMA before the renderer starts the next
++         * tile. The LCD driver sleeps until its hardware EOF interrupt. */
++        int policy = sched_getscheduler(0);
++        if(policy >= 0 && sched_getparam(0, &priority) == 0) {
++            if(priority.sched_priority < sched_get_priority_max(policy)) priority.sched_priority++;
++            pthread_attr_setinheritsched(&attr, PTHREAD_EXPLICIT_SCHED);
++            pthread_attr_setschedpolicy(&attr, policy);
++            pthread_attr_setschedparam(&attr, &priority);
++        }
++        pthread_attr_setstacksize(&attr, LV_MAX(3072, PTHREAD_STACK_MIN));
++        ret = pthread_create(&lcd->worker, &attr, lcd_worker, lcd);
++        pthread_attr_destroy(&attr);
++    }
++    if(ret == 0) {
++#if CONFIG_TASK_NAME_SIZE > 0
++        pthread_setname_np(lcd->worker, "lvgl_lcd");
++#endif
++        return true;
++    }
++    sem_destroy(&lcd->complete);
++    sem_destroy(&lcd->request);
++    return false;
++}
++#endif
++
+ static void flush_cb(lv_display_t * disp, const lv_area_t * area_p,
+                      uint8_t * color_p)
+ {
+@@ -144,14 +246,44 @@ static void flush_cb(lv_display_t * disp, const lv_area_t * area_p,
+     lcd->area.col_start = area_p->x1;
+     lcd->area.col_end = area_p->x2;
+     lcd->area.data = (uint8_t *)color_p;
++#ifdef CONFIG_LV_NUTTX_LCD_ASYNC_FLUSH
++    if(lcd->async) {
++        lcd->pending = true;
++        sem_post(&lcd->request);
++        return;
++    }
++#endif
+     ioctl(lcd->fd, LCDDEVIO_PUTAREA, (unsigned long) & (lcd->area));
+     lv_display_flush_ready(disp);
+ }
+ 
++static void * alloc_tile(uint32_t bytes)
++{
++#if CONFIG_LV_NUTTX_LCD_STATIC_BUFFER_BYTES > 0
++    if(bytes <= CONFIG_LV_NUTTX_LCD_STATIC_BUFFER_BYTES) {
++        for(unsigned i = 0; i < STATIC_TILE_COUNT; i++) {
++            if(!__atomic_test_and_set(&tile_used[i], __ATOMIC_ACQUIRE)) return static_tiles[i];
++        }
++    }
++#endif
++    return lv_malloc(bytes);
++}
++
++static void free_tile(void * buf)
++{
++#if CONFIG_LV_NUTTX_LCD_STATIC_BUFFER_BYTES > 0
++    for(unsigned i = 0; i < STATIC_TILE_COUNT; i++) {
++        if(buf == static_tiles[i]) {
++            __atomic_clear(&tile_used[i], __ATOMIC_RELEASE);
++            return;
++        }
++    }
++#endif
++    lv_free(buf);
++}
++
+ static lv_display_t * lcd_init(int fd, int hor_res, int ver_res)
+ {
+-    lv_color_t * draw_buf = NULL;
+-    lv_color_t * draw_buf_2 = NULL;
+     lv_nuttx_lcd_t * lcd = lv_malloc_zeroed(sizeof(lv_nuttx_lcd_t));
+     LV_ASSERT_MALLOC(lcd);
+     if(lcd == NULL) {
+@@ -174,21 +306,25 @@ static lv_display_t * lcd_init(int fd, int hor_res, int ver_res)
+     lv_display_render_mode_t render_mode = LV_DISPLAY_RENDER_MODE_PARTIAL;
+ #endif
+ 
+-    draw_buf = lv_malloc(buf_size);
+-    if(draw_buf == NULL) {
++    lcd->draw_buf = alloc_tile(buf_size);
++    if(lcd->draw_buf == NULL) {
+         LV_LOG_ERROR("display draw_buf malloc failed");
++        lv_display_delete(disp);
+         lv_free(lcd);
+         return NULL;
+     }
+ 
++#if LV_NUTTX_LCD_BUFFER_COUNT == 2 || defined(CONFIG_LV_NUTTX_LCD_ASYNC_FLUSH)
++    lcd->draw_buf_2 = alloc_tile(buf_size);
+ #if LV_NUTTX_LCD_BUFFER_COUNT == 2
+-    draw_buf_2 = lv_malloc(buf_size);
+-    if(draw_buf_2 == NULL) {
++    if(lcd->draw_buf_2 == NULL) {
+         LV_LOG_ERROR("display draw_buf_2 malloc failed");
++        free_tile(lcd->draw_buf);
++        lv_display_delete(disp);
+         lv_free(lcd);
+-        lv_free(draw_buf);
+         return NULL;
+     }
++#endif
+ #endif
+ 
+     lcd->fd = fd;
+@@ -197,11 +333,21 @@ static lv_display_t * lcd_init(int fd, int hor_res, int ver_res)
+     }
+ 
+     lcd->disp = disp;
+-    lv_display_set_buffers(lcd->disp, draw_buf, draw_buf_2, buf_size, render_mode);
++    lv_display_set_buffers(lcd->disp, lcd->draw_buf, lcd->draw_buf_2, buf_size, render_mode);
+     lv_display_set_flush_cb(lcd->disp, flush_cb);
+     lv_display_add_event_cb(lcd->disp, rounder_cb, LV_EVENT_INVALIDATE_AREA, lcd);
+     lv_display_add_event_cb(lcd->disp, display_release_cb, LV_EVENT_DELETE, lcd->disp);
+     lv_display_set_driver_data(lcd->disp, lcd);
++#ifdef CONFIG_LV_NUTTX_LCD_ASYNC_FLUSH
++    lcd->async = lcd->draw_buf_2 != NULL && start_worker(lcd);
++    if(lcd->async) {
++        lv_display_set_flush_wait_cb(disp, flush_wait);
++        LV_LOG_USER("LCD asynchronous partial buffers: %u bytes each", (unsigned)buf_size);
++    }
++    else {
++        LV_LOG_WARN("LCD worker unavailable, using synchronous flush");
++    }
++#endif
+ 
+     return lcd->disp;
+ }
+@@ -211,18 +357,26 @@ static void display_release_cb(lv_event_t * e)
+     lv_display_t * disp = (lv_display_t *) lv_event_get_user_data(e);
+     lv_nuttx_lcd_t * dsc = lv_display_get_driver_data(disp);
+     if(dsc) {
++#ifdef CONFIG_LV_NUTTX_LCD_ASYNC_FLUSH
++        if(dsc->async) {
++            flush_wait(disp);
++            dsc->stop = true;
++            sem_post(&dsc->request);
++            pthread_join(dsc->worker, NULL);
++            sem_destroy(&dsc->complete);
++            sem_destroy(&dsc->request);
++            lv_display_set_flush_wait_cb(disp, NULL);
++        }
++#endif
+         lv_display_set_driver_data(disp, NULL);
+         lv_display_set_flush_cb(disp, NULL);
+ 
+-        /* clear display buffer */
+-        if(disp->buf_1) {
+-            lv_free(disp->buf_1);
+-            disp->buf_1 = NULL;
+-        }
+-        if(disp->buf_2) {
+-            lv_free(disp->buf_2);
+-            disp->buf_2 = NULL;
+-        }
++        /* lv_display_set_buffers stores descriptors inside the display.
++         * Release the pixel allocations owned by this driver. */
++        disp->buf_1 = NULL;
++        disp->buf_2 = NULL;
++        free_tile(dsc->draw_buf);
++        free_tile(dsc->draw_buf_2);
+ 
+         /* close device fb */
+         if(dsc->fd >= 0) {
+diff --git a/src/lv_conf_internal.h b/src/lv_conf_internal.h
+index 0a1e29810..eec8715b5 100644
+--- a/src/lv_conf_internal.h
++++ b/src/lv_conf_internal.h
+@@ -499,6 +499,18 @@
+ #endif
+ 
+ /* Use Renesas Dave2D on RA  platforms. */
++#ifndef LV_USE_DRAW_EPIC
++    #ifdef _LV_KCONFIG_PRESENT
++        #ifdef CONFIG_LV_USE_DRAW_EPIC
++            #define LV_USE_DRAW_EPIC CONFIG_LV_USE_DRAW_EPIC
++        #else
++            #define LV_USE_DRAW_EPIC 0
++        #endif
++    #else
++        #define LV_USE_DRAW_EPIC 0
++    #endif
++#endif
++
+ #ifndef LV_USE_DRAW_DAVE2D
+     #ifdef CONFIG_LV_USE_DRAW_DAVE2D
+         #define LV_USE_DRAW_DAVE2D CONFIG_LV_USE_DRAW_DAVE2D
+diff --git a/src/lv_init.c b/src/lv_init.c
+index 49408ae95..4015f773b 100644
+--- a/src/lv_init.c
++++ b/src/lv_init.c
+@@ -54,6 +54,9 @@
+ #if LV_USE_DRAW_G2D
+     #include "draw/sunxi_g2d/lv_draw_g2d.h"
+ #endif
++#if LV_USE_DRAW_EPIC
++    extern void lv_draw_epic_init(void);
++#endif
+ #if LV_USE_WINDOWS
+     #include "drivers/windows/lv_windows_context.h"
+ #endif
+@@ -205,6 +208,10 @@ void lv_init(void)
+     lv_draw_g2d_init();
+ #endif
+ 
++#if LV_USE_DRAW_EPIC
++    lv_draw_epic_init();
++#endif
++
+ #if LV_USE_DRAW_DAVE2D
+     lv_draw_dave2d_init();
+ #endif

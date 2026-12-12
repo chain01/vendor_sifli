@@ -1,0 +1,97 @@
+From 27e47b7a12c07f1e1c4594fb0f50696808d9b99e Mon Sep 17 00:00:00 2001
+From: openvela <openvela@localhost>
+Date: Fri, 11 Dec 2026 23:01:43 +0800
+Subject: [PATCH] nuttx: keep only generic ldscript/timer/spi fixes (sf32lb57
+ moved to vendor/sifli)
+
+---
+ CMakeLists.txt              |  7 +++++--
+ drivers/spi/spi_transfer.c  | 10 +++++++---
+ drivers/timers/arch_timer.c | 15 +++++++++++----
+ 3 files changed, 23 insertions(+), 9 deletions(-)
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 2d8c5056bc7..06f6d6c3650 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -672,11 +672,14 @@ if(NOT CONFIG_ARCH_SIM AND NOT CONFIG_ARCH_TOOLCHAIN_TASKING)
+   get_filename_component(LD_SCRIPT_NAME ${ldscript} NAME)
+   set(LD_SCRIPT_TMP "${CMAKE_BINARY_DIR}/${LD_SCRIPT_NAME}.tmp")
+ 
+-  nuttx_generate_preprocess_target(SOURCE_FILE ${ldscript} TARGET_FILE
+-                                   ${LD_SCRIPT_TMP})
++  get_property(ldscript_depends GLOBAL PROPERTY LD_SCRIPT_DEPENDS)
++  nuttx_generate_preprocess_target(
++    SOURCE_FILE ${ldscript} TARGET_FILE ${LD_SCRIPT_TMP}
++    DEPENDS ${ldscript_depends})
+ 
+   add_custom_target(ldscript_tmp DEPENDS ${LD_SCRIPT_TMP})
+   add_dependencies(nuttx ldscript_tmp)
++  set_property(TARGET nuttx APPEND PROPERTY LINK_DEPENDS ${LD_SCRIPT_TMP})
+ 
+   set(ldscript ${LD_SCRIPT_TMP})
+ endif()
+diff --git a/drivers/spi/spi_transfer.c b/drivers/spi/spi_transfer.c
+index c99a5541952..e6af646e656 100644
+--- a/drivers/spi/spi_transfer.c
++++ b/drivers/spi/spi_transfer.c
+@@ -66,7 +66,11 @@ int spi_transfer(FAR struct spi_dev_s *spi, FAR struct spi_sequence_s *seq)
+ 
+   /* Get exclusive access to the SPI bus */
+ 
+-  SPI_LOCK(spi, true);
++  ret = SPI_LOCK(spi, true);
++  if (ret < 0)
++    {
++      return ret;
++    }
+ 
+   /* Establish the fixed SPI attributes for all transfers in the sequence */
+ 
+@@ -139,7 +143,7 @@ int spi_transfer(FAR struct spi_dev_s *spi, FAR struct spi_sequence_s *seq)
+     }
+ 
+   SPI_SELECT(spi, seq->dev, false);
+-  SPI_LOCK(spi, false);
+-  return ret;
++  int unlockret = SPI_LOCK(spi, false);
++  return ret < 0 ? ret : unlockret;
+ }
+ 
+diff --git a/drivers/timers/arch_timer.c b/drivers/timers/arch_timer.c
+index eea3c8d6d05..f58f666e011 100644
+--- a/drivers/timers/arch_timer.c
++++ b/drivers/timers/arch_timer.c
+@@ -247,9 +247,13 @@ void weak_function up_timer_getmask(FAR clock_t *mask)
+ {
+   uint32_t maxticks;
+ 
+-  TIMER_TICK_MAXTIMEOUT(g_timer.lower, &maxticks);
+-
+   *mask = 0;
++  if (g_timer.lower == NULL ||
++      TIMER_TICK_MAXTIMEOUT(g_timer.lower, &maxticks) < 0)
++    {
++      return;
++    }
++
+   while (1)
+     {
+       clock_t next = (*mask << 1) | 1;
+@@ -281,8 +285,11 @@ int weak_function up_timer_gettime(struct timespec *ts)
+ 
+   if (g_timer.lower != NULL)
+     {
+-      ts->tv_sec  = current_usec() / USEC_PER_SEC;
+-      ts->tv_nsec = (current_usec() % USEC_PER_SEC) * NSEC_PER_USEC;
++      /* Both parts must describe the same instant at a second rollover. */
++
++      uint64_t usec = current_usec();
++      ts->tv_sec  = usec / USEC_PER_SEC;
++      ts->tv_nsec = (usec % USEC_PER_SEC) * NSEC_PER_USEC;
+       ret = OK;
+     }
+ 
+-- 
+2.53.0
+

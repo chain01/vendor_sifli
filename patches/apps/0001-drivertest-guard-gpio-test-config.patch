@@ -1,0 +1,13 @@
+diff --git a/testing/drivers/drivertest/CMakeLists.txt b/testing/drivers/drivertest/CMakeLists.txt
+index 1b21666ba..4f3436550 100644
+--- a/testing/drivers/drivertest/CMakeLists.txt
++++ b/testing/drivers/drivertest/CMakeLists.txt
+@@ -277,7 +277,7 @@ if(CONFIG_TESTING_DRIVER_TEST)
+       drivertest_spidev_slave.c)
+   endif()
+ 
+-  if(CONFIG_DEV_GPIO)
++  if(CONFIG_DEV_GPIO AND CONFIG_TESTING_DRIVER_GPIO)
+     nuttx_add_application(
+       NAME
+       cmocka_driver_gpio

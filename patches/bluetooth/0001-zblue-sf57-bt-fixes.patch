@@ -1,0 +1,122 @@
+diff --git a/port/sections/defines.c b/port/sections/defines.c
+index 8ef0025b011..4e85b2cb0cf 100644
+--- a/port/sections/defines.c
++++ b/port/sections/defines.c
+@@ -155,7 +155,7 @@ extern struct net_buf_pool prep_pool;
+ extern struct net_buf_pool att_pool;
+ extern struct net_buf_pool acl_in_pool;
+ extern struct net_buf_pool acl_tx_pool;
+-struct net_buf_pool dummy_pool;
++extern struct net_buf_pool rfcomm_tx_pool; /* openvela SPP SAL */
+ // extern struct net_buf_pool a2dp_tx_pool; // for Zephyr shell
+ extern struct net_buf_pool bt_a2dp_tx_pool; // for openvela sal
+ 
+@@ -212,9 +212,9 @@ struct net_buf_pool *_net_buf_pool_list[] = {
+ #if defined(CONFIG_BT_A2DP_SOURCE)
+ 	&bt_a2dp_tx_pool,
+ #endif /* CONFIG_BT_A2DP_SOURCE */
+-#if defined(CONFIG_BT_RFCOMM)
+-	&dummy_pool,
+-#endif /* CONFIG_BT_RFCOMM */
++#if defined(CONFIG_BT_RFCOMM) && defined(CONFIG_BLUETOOTH_SPP) && defined(CONFIG_BLUETOOTH_STACK_BREDR_ZBLUE)
++	&rfcomm_tx_pool,
++#endif
+ #if defined(CONFIG_BT_HFP_HF)
+ 	&hf_pool,
+ #endif /* CONFIG_BT_HFP_HF */
+diff --git a/subsys/bluetooth/host/att.c b/subsys/bluetooth/host/att.c
+index 6a32982a32d..8722b382193 100644
+--- a/subsys/bluetooth/host/att.c
++++ b/subsys/bluetooth/host/att.c
+@@ -4215,7 +4215,7 @@ void bt_att_over_br_init(struct bt_dev *hdev)
+ 	sys_slist_init(&hdev->att_ctx->conn_cbs);
+ 
+ 	/* register ATT BR l2cap server. */
+-	err = bt_l2cap_br_server_register(&att_br_l2cap);
++	err = bt_l2cap_br_register_builtin(hdev, &att_br_l2cap);
+ 	if (err < 0) {
+ 		LOG_ERR("ATT BR Server registration failed %d", err);
+ 	}
+diff --git a/subsys/bluetooth/host/classic/avctp.c b/subsys/bluetooth/host/classic/avctp.c
+index aeaeff26ddc..e47d5a15c2f 100644
+--- a/subsys/bluetooth/host/classic/avctp.c
++++ b/subsys/bluetooth/host/classic/avctp.c
+@@ -673,7 +673,7 @@ int bt_avctp_server_register(struct bt_avctp_server *server)
+ 	k_sem_take(&avctp_lock, K_FOREVER);
+ 
+ 	if (sys_slist_find(&avctp_l2cap_server, &server->node, NULL)) {
+-		LOG_WRN("L2CAP server has been registered");
++		LOG_DBG("L2CAP server has been registered");
+ 		k_sem_give(&avctp_lock);
+ 		return -EEXIST;
+ 	}
+diff --git a/subsys/bluetooth/host/classic/avrcp.c b/subsys/bluetooth/host/classic/avrcp.c
+index a7d68c98b73..f44c968b2b2 100644
+--- a/subsys/bluetooth/host/classic/avrcp.c
++++ b/subsys/bluetooth/host/classic/avrcp.c
+@@ -2939,7 +2939,7 @@ int bt_avrcp_init(void)
+ 	avctp_server.l2cap.psm = BT_L2CAP_PSM_AVRCP;
+ 	avctp_server.accept = avrcp_accept;
+ 	err = bt_avctp_server_register(&avctp_server);
+-	if (err < 0) {
++	if (err < 0 && err != -EEXIST) {
+ 		LOG_ERR("AVRCP registration failed");
+ 		return err;
+ 	}
+@@ -2948,7 +2948,7 @@ int bt_avrcp_init(void)
+ 	avctp_browsing_server.l2cap.psm = BT_L2CAP_PSM_AVRCP_BROWSING;
+ 	avctp_browsing_server.accept = avrcp_browsing_accept;
+ 	err = bt_avctp_server_register(&avctp_browsing_server);
+-	if (err < 0) {
++	if (err < 0 && err != -EEXIST) {
+ 		LOG_ERR("AVRCP browsing registration failed");
+ 		return err;
+ 	}
+diff --git a/subsys/bluetooth/host/classic/l2cap_br.c b/subsys/bluetooth/host/classic/l2cap_br.c
+index 0406f30a8d3..5a264f7507c 100644
+--- a/subsys/bluetooth/host/classic/l2cap_br.c
++++ b/subsys/bluetooth/host/classic/l2cap_br.c
+@@ -1187,6 +1187,18 @@ static void l2cap_br_conf_rsp(struct bt_l2cap_br *l2cap, uint8_t ident,
+ 	}
+ }
+ 
++/* Built-in servers outlive an adapter power cycle. A different owner
++ * of the same PSM must still be rejected by the public registration API.
++ */
++int bt_l2cap_br_register_builtin(struct bt_dev *hdev, struct bt_l2cap_server *server)
++{
++	if (l2cap_br_server_lookup_psm(hdev, server->psm) == server) {
++		return 0;
++	}
++
++	return bt_l2cap_br_server_register_mc(hdev->dev_id, server);
++}
++
+ int bt_l2cap_br_server_register_mc(uint8_t dev_id, struct bt_l2cap_server *server)
+ {
+ 	struct bt_dev *hdev = bt_dev_get(dev_id);
+diff --git a/subsys/bluetooth/host/classic/l2cap_br_interface.h b/subsys/bluetooth/host/classic/l2cap_br_interface.h
+index 6743190dba3..51951f11a45 100644
+--- a/subsys/bluetooth/host/classic/l2cap_br_interface.h
++++ b/subsys/bluetooth/host/classic/l2cap_br_interface.h
+@@ -21,6 +21,7 @@ struct bt_l2cap_br_fixed_chan {
+ 
+ /* Initialize BR/EDR L2CAP signal layer */
+ void bt_l2cap_br_init(struct bt_dev *hdev);
++int bt_l2cap_br_register_builtin(struct bt_dev *hdev, struct bt_l2cap_server *server);
+ 
+ /* Notify BR/EDR L2CAP channels about established new ACL connection */
+ void bt_l2cap_br_connected(struct bt_conn *conn);
+diff --git a/subsys/bluetooth/host/classic/sdp.c b/subsys/bluetooth/host/classic/sdp.c
+index e49b64d0761..e0a2b75a835 100644
+--- a/subsys/bluetooth/host/classic/sdp.c
++++ b/subsys/bluetooth/host/classic/sdp.c
+@@ -1474,7 +1474,7 @@ void bt_sdp_init(struct bt_dev *hdev)
+ 	hdev->sdp_ctx = &sdp_ctx_pool[hdev->dev_id];
+ 	memset(hdev->sdp_ctx, 0, sizeof(*hdev->sdp_ctx));
+ 
+-	res = bt_l2cap_br_server_register_mc(hdev->dev_id, &server);
++	res = bt_l2cap_br_register_builtin(hdev, &server);
+ 	if (res) {
+ 		LOG_ERR("L2CAP server registration failed with error %d", res);
+ 	}
