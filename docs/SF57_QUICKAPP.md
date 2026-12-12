@@ -47,6 +47,14 @@ export PORT=/dev/ttyACM0  # 换成实际 LCD 串口
 
 产物在 `cmake_out/sf57-quickapp/images/`。烧录会替换启动表、二级引导和 HCPU 应用。测试会重启板子，默认计数器会收到两次合成点击。要恢复之前的应用，可在核对镜像后烧回相应配置。请保留原始备份。
 
+## LCD 页面切换
+
+快应用可能先隐藏旧页，在后续刷新时才挂载新页。LCD 适配在 UIKit 处理完 `LV_EVENT_REFR_START` 后检查当前屏幕、额外图层和 LVGL 过渡中的前一屏。没有未隐藏的直属控件且没有前一屏时，暂时清除待刷区域，保留面板上一次画面。布局结束后恢复失效通知，并按正常刷新周期重试。这样保留了框架的刷新回调，也无需额外的全屏缓存。
+
+首个有内容的画面会整屏重绘一次。应用主动显示纯色背景且没有子控件时，最长等待 1500 ms 后允许刷新，直至检测到内容再恢复保护。计时从第一次发现空屏开始，在下一次刷新时判定。只有空容器、透明控件或应用自己绘制的白页会按正常页面处理。此逻辑只在 SF57 LCD 快应用配置启用，不影响墨水屏。
+
+可运行 `python3 vendor/sifli/tools/sf57/tests/sf57_qa_refresh.py` 检查刷新事件、隐藏控件、超时、时钟回绕和显示设备隔离。升级 LVGL 后需确认 `_lv_inv_area(disp, NULL)` 仍然清空失效区，并且空帧仍派发 `LV_EVENT_REFR_READY`。
+
 ## JS 接口与自测
 
 使用[独立自测包](../boards/sf32lb57x/sf32lb57-lcd_n16r16_qspi/quickapp/com.example.sf57.check/pages/index/index.js)验证从 JS、JIDL 到板级驱动的调用。测试覆盖下列接口。

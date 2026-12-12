@@ -18,6 +18,105 @@
 #include <nuttx/clock.h>
 static atomic_uint g_release_ms;
 
+/* QuickApp can detach the outgoing page one refresh before it attaches
+ * the new one. Leave the LCD's GRAM alone during that gap. No extra
+ * framebuffer is needed. Run only on the LVGL thread of this display.
+ */
+
+#define PAGE_WAIT_MS  1500
+
+static struct page_refresh_s
+{
+  lv_display_t *disp;
+  uint32_t since;
+  bool waiting;
+  bool expired;
+  bool suspended;
+} g_page;
+
+static bool has_content(lv_obj_t *root)
+{
+  uint32_t count = lv_obj_get_child_count(root);
+  for (uint32_t i = 0; i < count; i++)
+    {
+      if (!lv_obj_has_flag(lv_obj_get_child(root, i), LV_OBJ_FLAG_HIDDEN))
+        return true;
+    }
+
+  return false;
+}
+
+static void page_refresh_start(lv_display_t *disp)
+{
+  lv_obj_t *screen = lv_display_get_screen_active(disp);
+  if (!screen || !lv_display_is_invalidation_enabled(disp)) return;
+
+  if (has_content(screen) || lv_display_get_screen_prev(disp) ||
+      has_content(lv_display_get_layer_top(disp)) ||
+      has_content(lv_display_get_layer_sys(disp)) ||
+      has_content(lv_display_get_layer_bottom(disp)))
+    {
+      g_page.expired = false;
+      if (!g_page.waiting) return;
+    }
+  else
+    {
+      /* Let an intentionally empty page through after a bounded wait. */
+      if (g_page.expired) return;
+      if (!g_page.waiting)
+        {
+          g_page.since = lv_tick_get();
+          g_page.waiting = true;
+        }
+
+      if (lv_tick_elaps(g_page.since) < PAGE_WAIT_MS)
+        {
+          _lv_inv_area(disp, NULL);
+          lv_display_enable_invalidation(disp, false);
+          g_page.suspended = true;
+          return;
+        }
+
+      g_page.expired = true;
+    }
+
+  /* Restore all the damage discarded while the page was absent. */
+  g_page.waiting = false;
+  lv_obj_invalidate(screen);
+}
+
+/* UIKit attaches views from dynamically registered REFR_START callbacks.
+ * Inspect the tree after those callbacks, before LVGL starts layout. Always
+ * deliver both refresh events, including during a deferred frame.
+ */
+
+lv_result_t __real_lv_display_send_event(lv_display_t *disp,
+                                         lv_event_code_t code, void *param);
+
+lv_result_t __wrap_lv_display_send_event(lv_display_t *disp,
+                                         lv_event_code_t code, void *param)
+{
+  if (disp && disp == g_page.disp)
+    {
+      if (code == LV_EVENT_REFR_START)
+        {
+          lv_result_t ret = __real_lv_display_send_event(disp, code, param);
+          if (ret == LV_RESULT_OK) page_refresh_start(disp);
+          return ret;
+        }
+
+      if (code == LV_EVENT_REFR_READY && g_page.suspended)
+        {
+          g_page.suspended = false;
+          lv_display_enable_invalidation(disp, true);
+          lv_timer_t *timer = lv_display_get_refr_timer(disp);
+          if (timer) lv_timer_resume(timer);
+        }
+    }
+
+  return __real_lv_display_send_event(disp, code, param);
+}
+
 /* Imported archives use the SF52 NuttX/libuv ABI. Fail early if a
  * configuration change alters the sizes of shared objects.
  */
@@ -162,6 +261,9 @@ void lv_nuttx_init_custom(const lv_nuttx_dsc_t *dsc, lv_nuttx_result_t *result)
   lv_display_t *disp = lv_nuttx_lcd_create(dsc->fb_path);
 #endif
   if (!disp) return;
+#ifdef CONFIG_QUICKAPP
+  g_page = (struct page_refresh_s){ .disp = disp };
+#endif
   if (result) result->disp = disp;
 #if defined(CONFIG_QUICKAPP) && defined(CONFIG_FEATURE_SYSTEM_BRIGHTNESS)
   extern void sf57_brightness_register(void);
@@ -211,6 +313,9 @@ void lv_nuttx_deinit_custom(lv_nuttx_result_t *result)
   if (g_keypad) lv_indev_delete(g_keypad);
   if (!result) return;
   if (result->indev) lv_indev_delete(result->indev);
+#ifdef CONFIG_QUICKAPP
+  if (g_page.disp == result->disp) g_page.disp = NULL;
+#endif
   if (result->disp) lv_display_delete(result->disp);
   result->indev = NULL;
   result->disp = NULL;

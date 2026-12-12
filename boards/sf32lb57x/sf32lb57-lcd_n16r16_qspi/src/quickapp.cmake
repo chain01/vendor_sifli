@@ -51,7 +51,9 @@ endfunction()
 cmake_language(DEFER DIRECTORY "${CMAKE_SOURCE_DIR}" CALL sf57_register_quickapp)
 target_link_options(nuttx PRIVATE -Wl,--wrap=lv_nuttx_uv_init)
 if(CONFIG_SF57_BOARD_DISPLAY AND CONFIG_SF57_BOARD_INPUT)
-  target_link_options(nuttx PRIVATE -Wl,--wrap=lv_group_add_obj)
+  target_link_options(nuttx PRIVATE
+    -Wl,--wrap=lv_group_add_obj
+    -Wl,--wrap=lv_display_send_event)
 endif()
 
 # Keep the ROMFS small enough for the board-specific HCPU partition.
