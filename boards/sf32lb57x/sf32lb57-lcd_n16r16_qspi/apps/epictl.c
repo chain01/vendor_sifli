@@ -635,7 +635,14 @@ static int panelcheck(void)
   printf("panel RAMRD sw=%08lx epic=%08lx mismatches=%u/%u jobs=%lu restore=%d\n",
          (unsigned long)signature[0], (unsigned long)signature[1], mismatches,
          SAMPLES, jobs, restored);
-  return ret < 0 || restored < 0 || !jobs || !different || mismatches;
+  if (ret < 0 || restored < 0 || !jobs || !different || mismatches)
+    {
+      printf("panel FAIL io=%d restore=%d jobs=%lu changed=%u mismatches=%u\n",
+             ret, restored, jobs, different, mismatches);
+      return EXIT_FAILURE;
+    }
+
+  return EXIT_SUCCESS;
 }
 #endif
 

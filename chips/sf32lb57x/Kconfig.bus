@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: Apache-2.0
+
+config SF57_UART_DMA
+	bool "Bounded UART block transfers with GPDMA1"
+	depends on SF57_GPDMA && (SF57_USART1 || SF57_USART2 || SF57_USART3)
+	help
+		Enable SF57IOC_UART_DMA on the existing serial devices. Regular
+		read/write and the console remain interrupt driven. A transfer
+		borrows DMA channels 5 and 6 only if both are available and
+		returns the port to the TTY driver on completion or timeout.
+
+config SF57_BUSCTL
+	bool "SF57 busctl diagnostics"
+	depends on SF57_UART_DMA
+	help
+		Provide bounded UART DMA, I2C identity and configured SPI
+		loopback tests. The console test needs a host echo partner.

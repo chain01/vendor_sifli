@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: Apache-2.0 */
+#include <nuttx/config.h>
 #include "../include/sf57_layout.h"
 MEMORY
 {

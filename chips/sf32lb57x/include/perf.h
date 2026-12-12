@@ -11,8 +11,20 @@ struct mtd_dev_s;
 uint32_t sf57_hclk_hz(void);
 uint32_t sf57_mpi_hz(unsigned int port);
 void sf57_tick_clock(void);
+#ifdef CONFIG_SF57_NOR
 int sf57_nor_is_blank(bool *blank);
-#ifdef CONFIG_RTC_DRIVER
+#if defined(CONFIG_SF57_BOARD_IO) && defined(CONFIG_SF57_CPUFREQ)
+struct sf57_nor_stats_s
+{
+  uint32_t erases;
+  uint32_t erase_us;
+  uint32_t programs;
+  uint32_t program_us;
+};
+int sf57_nor_stats(struct sf57_nor_stats_s *stats);
+#endif
+#endif
+#if defined(CONFIG_SF57_RTC) && defined(CONFIG_RTC_DRIVER)
 int sf57_rtc_initialize(void);
 #endif
 #if CONFIG_MM_REGIONS > 1

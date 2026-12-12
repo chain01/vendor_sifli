@@ -18,6 +18,7 @@ int sf57_aicwifi_initialize(void);
 
 
 
+int sf57_aic_load_mac(void);
 void sf57_aicwifi_set_link(bool connected);
 struct netdev_lowerhalf_s *sf57_aicwifi_netdev(void);
 void sf57_aicwifi_rx_frame(const uint8_t *frame, uint16_t length);

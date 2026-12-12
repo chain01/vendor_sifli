@@ -24,6 +24,58 @@ if(CONFIG_LV_USE_DRAW_EPIC AND CONFIG_SF57_EPIC)
     ${NUTTX_APPS_DIR}/graphics/lvgl)
 endif()
 
+if(CONFIG_SF57_ACCEL_DIAG)
+  nuttx_add_application(NAME accelctl STACKSIZE 6144
+    SRCS boards/sf32lb57x/sf32lb57-lcd_n16r16_qspi/apps/accelctl.c)
+endif()
+
+if(CONFIG_SF57_TIMER_DIAG)
+  nuttx_add_application(NAME timerctl STACKSIZE 4096
+    SRCS boards/sf32lb57x/sf32lb57-lcd_n16r16_qspi/apps/timerctl.c)
+endif()
+
+if(CONFIG_SF57_BUSCTL)
+  nuttx_add_application(NAME busctl STACKSIZE 4096
+    SRCS boards/sf32lb57x/sf32lb57-lcd_n16r16_qspi/apps/busctl.c)
+endif()
+
+if(CONFIG_SF57_ACPU)
+  nuttx_add_application(NAME acpuctl STACKSIZE 4096
+    SRCS boards/sf32lb57x/sf32lb57-lcd_n16r16_qspi/apps/acpuctl.c)
+endif()
+
+if(CONFIG_SF57_SOC_DIAG)
+  nuttx_add_application(NAME socctl STACKSIZE 4096
+    SRCS boards/sf32lb57x/sf32lb57-lcd_n16r16_qspi/apps/socctl.c)
+endif()
+
+if(CONFIG_SF57_SDCARD AND CONFIG_FS_FAT)
+  set(SF57_TF_APPS boards/sf32lb57x/sf32lb57-lcd_n16r16_qspi/apps)
+  nuttx_add_application(NAME tfctl STACKSIZE 8192
+    SRCS ${SF57_TF_APPS}/tfctl.c ${SF57_TF_APPS}/tfbench.c)
+endif()
+
+if(CONFIG_SF57_BOARD_EPD)
+  set(SF57_EPD_APPS boards/sf32lb57x/sf32lb57-lcd_n16r16_qspi/apps)
+  if(CONFIG_SF57_EPD_AUDIO)
+    nuttx_add_application(NAME audioctl STACKSIZE 6144 SRCS ${SF57_EPD_APPS}/audioctl.c)
+  endif()
+  if(CONFIG_SF57_EPD_DISPLAY)
+    nuttx_add_application(NAME epdctl STACKSIZE 4096 SRCS ${SF57_EPD_APPS}/epdctl.c)
+  endif()
+  if(CONFIG_SF57_EPD_INPUT)
+    nuttx_add_application(NAME epdinput STACKSIZE 4096 SRCS ${SF57_EPD_APPS}/epdinput.c)
+  endif()
+endif()
+
+if(CONFIG_SF57_BOARD_INPUT)
+  set(SF57_INPUT_DIR ${CMAKE_CURRENT_LIST_DIR}/boards/sf32lb57x/sf32lb57-lcd_n16r16_qspi/apps)
+  nuttx_add_application(NAME inputtest STACKSIZE 4096 SRCS ${SF57_INPUT_DIR}/inputtest.c)
+  if(CONFIG_LV_USE_NUTTX_CUSTOM_INIT AND CONFIG_LV_USE_NUTTX_TOUCHSCREEN AND CONFIG_LV_USE_NUTTX_LCD)
+    target_sources(lvgl PRIVATE ${SF57_INPUT_DIR}/sf57_lvinput.c)
+  endif()
+endif()
+
 if(CONFIG_SF57_EPIC_DIAG)
   nuttx_add_application(NAME epictl STACKSIZE 4096
     SRCS boards/sf32lb57x/sf32lb57-lcd_n16r16_qspi/apps/epictl.c)
@@ -44,7 +96,7 @@ if(CONFIG_SF57_BOARD_IO)
     SRCS boards/sf32lb57x/sf32lb57-lcd_n16r16_qspi/apps/periph.c)
 endif()
 
-if(CONFIG_SF57_WIFI_AIC)
+if(CONFIG_SF57_WIFI_AIC AND CONFIG_BUILD_FLAT)
   set(AIC8800_DRV_DIR
     ${CMAKE_CURRENT_LIST_DIR}/boards/sf32lb57x/drivers/wireless/aic8800)
   nuttx_add_application(NAME wifictl STACKSIZE 4096

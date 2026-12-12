@@ -52,6 +52,8 @@
 
 /* Pinmux helpers */
 int sf57_pinmux_set_input(unsigned int pin);
+int sf57_pinmux_set_output(unsigned int pin, bool high);
+int sf57_pinmux_read(unsigned int pin);
 bool sf57_pinmux_pins_shorted(unsigned int pin_a, unsigned int pin_b);
 int sf57_pinmux_set_drive(unsigned int pin, unsigned int milliamps);
 int sf57_pinmux_set_freeio(unsigned pin, unsigned function, uint32_t pull);
@@ -63,14 +65,37 @@ FAR struct dma_dev_s *sf57_dma_get_device(void);
 void sf57_dma_initialize(void);
 #endif
 
-/* SDMMC1 (TF card) */
+#ifdef CONFIG_SF57_EPD_AUDIO
+int sf57_audio_initialize(unsigned int pa_enable, unsigned int mic_enable);
+#endif
+
+/* TF socket on SDMMC1 (LCD) or SDMMC2 (EPD). */
 #ifdef CONFIG_SF57_SDCARD
 FAR struct sdio_dev_s *sf57_sdio_initialize(int slotno);
+unsigned int sf57_sdio_buswidth(void);
+#if CONFIG_MMCSD_MULTIBLOCK_LIMIT > 1
+struct sf57_sd_stats_s
+{
+  uint32_t hz;
+  uint32_t reads;
+  uint32_t writes;
+  uint32_t errors;
+};
+
+void sf57_sdio_stats(FAR struct sf57_sd_stats_s *stats);
+#endif
+void sf57_sdio_mediachange(struct sdio_dev_s *dev, bool present);
 #endif
 
 /* GPIO1 */
 #ifdef CONFIG_SF57_GPIO
 int sf57_gpio_register(unsigned pin, enum gpio_pintype_e type, bool input_only);
+int sf57_gpio_falling(unsigned pin, pin_interrupt_t handler);
+#endif
+
+#if defined(CONFIG_SF57_BOARD_INPUT) || defined(CONFIG_SF57_EPD_INPUT)
+void sf57_gpadc_key_init(void);
+int sf57_gpadc_key_read(void);
 #endif
 
 /* Multi-instance I2C (bus = 1..4) */

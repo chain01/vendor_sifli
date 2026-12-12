@@ -148,7 +148,8 @@ static int gpio_irq(int irq, void *context, void *arg)
 
 /* Board initialization is single threaded. The board only publishes pads
  * it owns; a switch on an analog resistor ladder is input-only. */
-int sf57_gpio_register(unsigned pin, enum gpio_pintype_e type, bool input_only)
+static int pin_register(unsigned pin, enum gpio_pintype_e type, bool input_only,
+                        pin_interrupt_t handler)
 {
   int ret;
   if (pin >= SF57_GPIO_COUNT) return -EINVAL;
@@ -169,12 +170,34 @@ int sf57_gpio_register(unsigned pin, enum gpio_pintype_e type, bool input_only)
   p->dev.gp_ops = &g_pin_ops;
   if (type == GPIO_OUTPUT_PIN) sf57_gpio_latch(pin, false);
   ret = pin_type(&p->dev, type);
-  if (ret == 0) ret = gpio_pin_register(&p->dev, pin);
+  if (ret == 0 && !handler) ret = gpio_pin_register(&p->dev, pin);
   if (ret < 0)
     {
       kmm_free(p);
       return ret;
     }
   g_pins[pin] = p;
+  if (handler)
+    {
+      /* Board-owned interrupt. Keep it private so a GPIO open/ioctl
+       * cannot replace the callback or reconfigure this pin.
+       */
+
+      sf57_pad(pin, 0, SF57_PULLUP);
+      pin_attach(&p->dev, handler);
+      return pin_enable(&p->dev, true);
+    }
+
   return 0;
+}
+
+int sf57_gpio_register(unsigned pin, enum gpio_pintype_e type, bool input_only)
+{
+  return pin_register(pin, type, input_only, NULL);
+}
+
+int sf57_gpio_falling(unsigned pin, pin_interrupt_t handler)
+{
+  if (!handler) return -EINVAL;
+  return pin_register(pin, GPIO_INTERRUPT_FALLING_PIN, true, handler);
 }

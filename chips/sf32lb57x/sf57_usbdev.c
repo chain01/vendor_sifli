@@ -30,6 +30,7 @@
 #include <nuttx/arch.h>
 #include <nuttx/kmalloc.h>
 #include <nuttx/irq.h>
+#include <nuttx/spinlock.h>
 #include <nuttx/usb/usb.h>
 #include <nuttx/usb/usbdev.h>
 
@@ -163,6 +164,9 @@ struct sf57_ep_s
   bool in;
   bool used;
   bool stalled;
+  bool disabled;
+  bool zlp_pending;
+  bool rx_waiting;
 };
 
 struct sf57_usbdev_s
@@ -176,7 +180,6 @@ struct sf57_usbdev_s
   bool addr_pending;
   bool selfpowered;
   bool connected;
-  bool zlp_needed;
   bool ep0_nostatus;
 
   enum sf57_ep0state_e ep0state;
@@ -249,19 +252,6 @@ static const struct usbdev_epops_s g_epops =
 /****************************************************************************
  * Small helpers
  ****************************************************************************/
-
-static void sf57_ep0_send(const uint8_t *buf, size_t len, bool end)
-{
-  size_t i;
-
-  for (i = 0; i < len; i++)
-    {
-      putreg8(buf[i], SF57_FIFO(0));
-    }
-
-  putreg16(USB_CSR0_TXPKTRDY | (end ? USB_CSR0_P_DATAEND : 0),
-           SF57_EP_CSR(0));
-}
 
 static void sf57_ep0_stall(void)
 {
@@ -366,7 +356,9 @@ static void sf57_txstart(FAR struct sf57_ep_s *privep)
     }
 
   privreq->req.xfrd = nbytes;
-  privreq->req.len   = privreq->req.len;   /* keep the total length */
+  privep->zlp_pending = (privreq->req.flags & USBDEV_REQFLAGS_NULLPKT) &&
+                         privreq->req.len != 0 &&
+                         privreq->req.len % privep->maxpacket == 0;
 
   putreg16((csr & ~USB_TXCSR_P_SENTSTALL) | USB_TXCSR_MODE |
            USB_TXCSR_TXPKTRDY, SF57_EP_CSR(privep->epphy));
@@ -391,19 +383,20 @@ static void sf57_txdone(FAR struct sf57_ep_s *privep)
 
   if (sent >= total)
     {
-      /* Transfer complete (single packet path) */
-
-      privreq = privep->active;
-      privep->active = NULL;
-      sf57_req_complete(privreq, total, OK);
-
-      /* ZLP when the length is a multiple of the max packet size */
-
-      if ((total % privep->maxpacket) == 0 && total > 0)
+      /* Complete the request only after the optional ZLP is acknowledged.
+       * The completion callback can reuse or free the request immediately.
+       */
+      if (privep->zlp_pending)
         {
-          privreq->req.flags |= 0;   /* handled by the caller request flags */
+          privep->zlp_pending = false;
+          csr = getreg16(SF57_EP_CSR(privep->epphy));
+          putreg16((csr & ~USB_TXCSR_P_SENTSTALL) | USB_TXCSR_MODE |
+                   USB_TXCSR_TXPKTRDY, SF57_EP_CSR(privep->epphy));
+          return;
         }
 
+      privep->active = NULL;
+      sf57_req_complete(privreq, total, OK);
       sf57_txstart(privep);
       return;
     }
@@ -441,25 +434,23 @@ static void sf57_rxready(FAR struct sf57_ep_s *privep)
       return;
     }
 
+  privreq = privep->active;
+  if (privreq == NULL)
+    {
+      /* Keep RXPKTRDY set. The core then backpressures the host until a
+       * buffer arrives. Resume from interrupt context, never from submit.
+       */
+      privep->rx_waiting = true;
+      modifyreg16(SF57_USBC_INTRRXE, 1u << privep->epphy, 0);
+      return;
+    }
+
+  privep->rx_waiting = false;
   count = getreg16(SF57_EP_RXCOUNT(privep->epphy));
   g_rx_events++;
   g_rx_bytes += count;
   g_rx_last = count;
   g_rx_ep = privep->epphy;
-
-  privreq = privep->active;
-  if (privreq == NULL)
-    {
-      /* No request pending: discard the packet */
-
-      for (uint16_t i = 0; i < count; i++)
-        {
-          (void)getreg8(SF57_FIFO(privep->epphy));
-        }
-
-      putreg16(csr & ~USB_RXCSR_RXPKTRDY, SF57_EP_RXCSR(privep->epphy));
-      return;
-    }
 
   room = privreq->req.len - privreq->req.xfrd;
   nbytes = count;
@@ -488,7 +479,8 @@ static void sf57_rxready(FAR struct sf57_ep_s *privep)
   if (count < privep->maxpacket || privreq->req.xfrd >= privreq->req.len)
     {
       privep->active = NULL;
-      sf57_req_complete(privreq, privreq->req.xfrd, OK);
+      sf57_req_complete(privreq, privreq->req.xfrd,
+                        count > room ? -EOVERFLOW : OK);
 
       /* Arm the next queued request, if any. */
 
@@ -564,7 +556,7 @@ static void sf57_ep0_send_chunk(FAR struct sf57_usbdev_s *priv)
 }
 
 static void sf57_ep0_dispatch(FAR struct sf57_usbdev_s *priv,
-                              FAR const uint8_t *dataout, uint16_t outlen)
+                              FAR uint8_t *dataout, uint16_t outlen)
 {
   FAR struct usbdevclass_driver_s *driver = priv->driver;
   int ret;
@@ -893,6 +885,8 @@ static int sf57_ep_configure(FAR struct usbdev_ep_s *ep,
       return OK;
     }
 
+  if (maxpacket == 0) return -EINVAL;
+  privep->disabled = false;
   privep->maxpacket = maxpacket;
   ep->maxpacket = maxpacket;
 
@@ -950,6 +944,10 @@ static int sf57_ep_disable(FAR struct usbdev_ep_s *ep)
       return OK;
     }
 
+  irqstate_t flags = enter_critical_section();
+  privep->disabled = true;
+  privep->rx_waiting = false;
+  privep->zlp_pending = false;
   if (privep->in)
     {
       modifyreg16(SF57_USBC_INTRTXE, 1u << privep->epphy, 0);
@@ -958,7 +956,10 @@ static int sf57_ep_disable(FAR struct usbdev_ep_s *ep)
   else
     {
       modifyreg16(SF57_USBC_INTRRXE, 1u << privep->epphy, 0);
-      putreg16(USB_RXCSR_FLUSHFIFO, SF57_EP_RXCSR(privep->epphy));
+      if (getreg16(SF57_EP_RXCSR(privep->epphy)) & USB_RXCSR_RXPKTRDY)
+        {
+          putreg16(USB_RXCSR_FLUSHFIFO, SF57_EP_RXCSR(privep->epphy));
+        }
     }
 
   while ((privreq = sf57_req_dequeue(privep)) != NULL)
@@ -968,10 +969,12 @@ static int sf57_ep_disable(FAR struct usbdev_ep_s *ep)
 
   if (privep->active != NULL)
     {
-      sf57_req_complete(privep->active, privep->active->req.xfrd, -ESHUTDOWN);
+      privreq = privep->active;
       privep->active = NULL;
+      sf57_req_complete(privreq, privreq->req.xfrd, -ESHUTDOWN);
     }
 
+  leave_critical_section(flags);
   return OK;
 }
 
@@ -1009,6 +1012,13 @@ static int sf57_ep_submit(FAR struct usbdev_ep_s *ep,
       return sf57_ep0_submit(priv, req);
     }
 
+  irqstate_t flags = enter_critical_section();
+  if (privep->disabled || privep->maxpacket == 0)
+    {
+      leave_critical_section(flags);
+      return -ESHUTDOWN;
+    }
+
   req->xfrd = 0;
   req->result = -EINPROGRESS;
 
@@ -1023,11 +1033,15 @@ static int sf57_ep_submit(FAR struct usbdev_ep_s *ep,
     }
   else if (privep->active == NULL)
     {
-      /* OUT: data arrives by interrupt */
-
       privep->active = sf57_req_dequeue(privep);
+      if (privep->rx_waiting)
+        {
+          modifyreg16(SF57_USBC_INTRRXE, 0, 1u << privep->epphy);
+          up_trigger_irq(SF57_USB_IRQ, 0);
+        }
     }
 
+  leave_critical_section(flags);
   return OK;
 }
 
@@ -1039,10 +1053,34 @@ static int sf57_ep_cancel(FAR struct usbdev_ep_s *ep,
   FAR struct sf57_req_s *curr;
   FAR struct sf57_req_s *prev = NULL;
 
+  if (req == NULL) return -EINVAL;
+
+  irqstate_t flags = enter_critical_section();
   if (privep->active == privreq)
     {
       privep->active = NULL;
+      if (privep->in)
+        {
+          uint16_t csr = getreg16(SF57_EP_CSR(privep->epphy));
+          privep->zlp_pending = false;
+          if (csr & (USB_TXCSR_FIFONOTEMPTY | USB_TXCSR_TXPKTRDY))
+            {
+              putreg16(USB_TXCSR_MODE | USB_TXCSR_FLUSHFIFO,
+                       SF57_EP_CSR(privep->epphy));
+            }
+
+          putreg16(1u << privep->epphy, SF57_USBC_INTRTX);
+        }
+
       sf57_req_complete(privreq, privreq->req.xfrd, -ESHUTDOWN);
+      /* Callbacks may have rearmed or disabled this endpoint. */
+      if (!privep->disabled && privep->active == NULL)
+        {
+          if (privep->in) sf57_txstart(privep);
+          else privep->active = sf57_req_dequeue(privep);
+        }
+
+      leave_critical_section(flags);
       return OK;
     }
 
@@ -1064,11 +1102,14 @@ static int sf57_ep_cancel(FAR struct usbdev_ep_s *ep,
               privep->tail = prev;
             }
 
+          curr->flink = NULL;
           sf57_req_complete(privreq, 0, -ESHUTDOWN);
+          leave_critical_section(flags);
           return OK;
         }
     }
 
+  leave_critical_section(flags);
   return -EINVAL;
 }
 
@@ -1147,6 +1188,36 @@ static int sf57_usb_interrupt(int irq, FAR void *context, FAR void *arg)
       if ((intrusb & USB_INTR_RESET) != 0)
         {
           g_sf57_usb_reset_count++;
+          FAR struct sf57_req_s *ep0 = priv->ep0req;
+          priv->ep0req = NULL;
+          priv->ep0ptr = NULL;
+          priv->ep0len = 0;
+          priv->ep0sent = 0;
+          priv->ep0_nostatus = false;
+          if (priv->driver != NULL)
+            {
+              CLASS_DISCONNECT(priv->driver, &priv->usbdev);
+            }
+
+          for (int i = 1; i < SF57_MAX_EPS * 2; i++)
+            {
+              FAR struct sf57_ep_s *ep = &priv->eplist[i];
+              if (ep->used && ep->epphy && !ep->disabled)
+                {
+                  sf57_ep_disable(&ep->ep);
+                }
+            }
+
+          if (ep0 != NULL)
+            {
+              sf57_req_complete(ep0, ep0->req.xfrd, -ESHUTDOWN);
+            }
+
+          /* Discard stale endpoint IRQs before accepting the new setup. */
+          putreg16(getreg16(SF57_USBC_INTRTX), SF57_USBC_INTRTX);
+          putreg16(getreg16(SF57_USBC_INTRRX), SF57_USBC_INTRRX);
+          putreg16(1, SF57_USBC_INTRTXE);
+          putreg16(0, SF57_USBC_INTRRXE);
           priv->devaddr      = 0;
           priv->addr_pending = false;
           priv->ep0state     = SF57_EP0_IDLE;
@@ -1174,10 +1245,11 @@ static int sf57_usb_interrupt(int irq, FAR void *context, FAR void *arg)
           sf57_txdone(&priv->eplist[SF57_EP_INDEX(true, n)]);
         }
 
-      if ((rx & (1u << n)) != 0)
+      FAR struct sf57_ep_s *out = &priv->eplist[SF57_EP_INDEX(false, n)];
+      if ((rx & (1u << n)) != 0 || (out->rx_waiting && out->active))
         {
           putreg16(1u << n, SF57_USBC_INTRRX);
-          sf57_rxready(&priv->eplist[SF57_EP_INDEX(false, n)]);
+          if (!out->disabled) sf57_rxready(out);
         }
     }
 
@@ -1237,6 +1309,9 @@ sf57_allocep(FAR struct usbdev_s *dev, uint8_t epphy, bool in, uint8_t eptype)
   privep->in       = in;
   privep->used     = true;
   privep->stalled  = false;
+  privep->disabled = true;
+  privep->rx_waiting = false;
+  privep->zlp_pending = false;
   privep->head     = NULL;
   privep->tail     = NULL;
   privep->active   = NULL;

@@ -2,7 +2,7 @@
 
 config SF57_AW9523
 	bool "AW9523B I2C I/O expander driver"
-	depends on I2C
+	depends on I2C && !SF57_BOARD_EPD
 	default n
 	---help---
 		Enable the shared AW9523B 16-bit I2C GPIO expander driver with

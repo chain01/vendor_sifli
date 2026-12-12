@@ -16,7 +16,16 @@
 #ifdef CONFIG_SF57_BOARD_DISPLAY
 #  include <nuttx/lcd/lcd_dev.h>
 #endif
-#if defined(CONFIG_SF57_AW9523) || defined(CONFIG_SF57_WIFI) || defined(CONFIG_SF57_SDCARD)
+#ifdef CONFIG_SF57_BOARD_INPUT
+#  include <arch/board/sf57_input.h>
+#endif
+#ifdef CONFIG_SF57_EPD_INPUT
+#  include <arch/board/sf57_epd_input.h>
+#endif
+#ifdef CONFIG_SF57_EPD_DISPLAY
+#  include <arch/board/sf57_epd.h>
+#endif
+#ifdef CONFIG_SF57_AW9523
 #  include "aw9523.h"
 #endif
 #ifdef CONFIG_CDCACM
@@ -24,13 +33,14 @@
 #endif
 #include <nuttx/arch.h>
 #include <sys/boardctl.h>
-#ifdef CONFIG_ONESHOT
+#ifdef CONFIG_SF57_ONESHOT
 #  include <nuttx/timers/oneshot.h>
 #endif
 #include <nuttx/fs/fs.h>
 #include <errno.h>
 #include <stdbool.h>
 #include <arch/chip/perf.h>
+#include <arch/board/board.h>
 #include <arch/board/sf57_layout.h>
 #include <syslog.h>
 #if defined(CONFIG_SF57_BOARD_IO) || defined(CONFIG_SF57_GPDMA) || \
@@ -46,51 +56,33 @@
 extern int sf57_psram_result(size_t *bytes);
 #endif
 
-#ifdef CONFIG_MTD
+#ifdef CONFIG_SF57_NOR
 extern int sf57_nor_register(const char *path);
+#endif
+#ifdef CONFIG_SF57_GPADC
+#  include <arch/chip/sf57_adc.h>
+#endif
+#ifdef CONFIG_SF57_TIMER
+#  include <arch/chip/sf57_timer.h>
+#endif
+#ifdef CONFIG_SF57_TSEN
+extern int sf57_tsen_initialize(void);
+#endif
+#ifdef CONFIG_SF57_WDT1
+extern int sf57_wdt1_initialize(void);
 #endif
 #ifdef CONFIG_SF57_WDT
 extern int sf57_wdt_initialize(void);
 #endif
 #ifdef CONFIG_SF57_SDCARD
-#include <nuttx/mmcsd.h>
-extern struct sdio_dev_s *sf57_sdio_initialize(int slotno);
-#endif
-
-#ifdef CONFIG_SF57_SDCARD
-static int sf57_board_tf_detect(struct i2c_master_s *i2c, bool *present)
-{
-  uint8_t input = 0xff;
-  int ret;
-
-  if (!i2c || !present)
-    {
-      return -EINVAL;
-    }
-
-  ret = aw9523_lock();
-  if (ret < 0)
-    {
-      return ret;
-    }
-
-  ret = aw9523_read_reg(i2c, 0x59, AW9523_REG_IN0, &input);
-  aw9523_unlock();
-  if (ret < 0)
-    {
-      return ret;
-    }
-
-  *present = (input & (1u << 1)) == 0;
-  return OK;
-}
+#  include <arch/board/sf57_tf.h>
 #endif
 
 #ifdef CONFIG_BOARDCTL_RESET_CAUSE
 extern void sf57_reset_capture(void);
 #endif
 
-#ifdef CONFIG_ONESHOT
+#ifdef CONFIG_SF57_ONESHOT
 extern FAR struct oneshot_lowerhalf_s *sf57_oneshot_initialize(void);
 #endif
 
@@ -100,8 +92,6 @@ extern int cdcacm_initialize(int minor, FAR void **handle);
 #ifdef CONFIG_USBADB
 extern FAR void *usbdev_adb_initialize(void);
 #endif
-
-
 
 #ifdef CONFIG_SF57_BOARD_BLUETOOTH
 /* On this module P1_0 selects the internal SF32 RF path when high. Set
@@ -116,20 +106,20 @@ static int sf57_board_bluetooth(FAR struct i2c_master_s *i2c)
       return ret;
     }
 
-  ret = aw9523_verify_id_locked(i2c, 0x59);
+  ret = aw9523_verify_id_locked(i2c, SF57_AW9523_ADDR);
   if (ret == OK)
     {
-      ret = aw9523_update_bits_locked(i2c, 0x59, AW9523_REG_OUT1, ant, ant);
+      ret = aw9523_update_bits_locked(i2c, SF57_AW9523_ADDR, AW9523_REG_OUT1, ant, ant);
     }
 
   if (ret == OK)
     {
-      ret = aw9523_update_bits_locked(i2c, 0x59, AW9523_REG_LEDMODE1, ant, ant);
+      ret = aw9523_update_bits_locked(i2c, SF57_AW9523_ADDR, AW9523_REG_LEDMODE1, ant, ant);
     }
 
   if (ret == OK)
     {
-      ret = aw9523_update_bits_locked(i2c, 0x59, AW9523_REG_CFG1, ant, 0);
+      ret = aw9523_update_bits_locked(i2c, SF57_AW9523_ADDR, AW9523_REG_CFG1, ant, 0);
     }
 
   aw9523_unlock();
@@ -137,13 +127,12 @@ static int sf57_board_bluetooth(FAR struct i2c_master_s *i2c)
 }
 #endif
 
-#if defined(CONFIG_SF57_WIFI)
+#if defined(CONFIG_SF57_WIFI) && !defined(CONFIG_SF57_BOARD_EPD)
 /* Board AW9523B wiring (I2C1 7-bit address 0x59):
  *   P1_5 = WF_3V3 enable, P1_4 = PWRKEY, P1_0 = RF antenna switch (0 = AIC),
  *   P0_7 = host-wake -> Wi-Fi.
  */
 
-#define SF57_AW9523_ADDR     0x59u
 #define AW9523_WF_3V3        (1u << 5)
 #define AW9523_WF_PWRKEY     (1u << 4)
 #define AW9523_WF_ANT        (1u << 0)
@@ -285,18 +274,35 @@ int board_app_initialize(uintptr_t arg)
 #ifdef CONFIG_SF57_GPDMA
   sf57_dma_initialize();
 #endif
-#ifdef CONFIG_ONESHOT
-  ret = oneshot_register("/dev/oneshot", sf57_oneshot_initialize());
+#ifdef CONFIG_SF57_ONESHOT
+  FAR struct oneshot_lowerhalf_s *timer = sf57_oneshot_initialize();
+  ret = timer ? oneshot_register("/dev/oneshot", timer) : -ENODEV;
   if (ret < 0) syslog(LOG_ERR, "SF57 oneshot: %d\n", ret);
 #endif
 #if defined(CONFIG_SF57_I2C1) || defined(CONFIG_SF57_WIFI) || defined(CONFIG_SF57_SDCARD)
   FAR struct i2c_master_s *i2c = NULL;
 #endif
+#ifdef CONFIG_SF57_TIMER
+  ret = sf57_timer_initialize();
+  if (ret < 0) syslog(LOG_ERR, "SF57 timers: init failed %d\n", ret);
+#endif
+#ifdef CONFIG_SF57_GPADC
+  ret = sf57_adc_initialize();
+  if (ret < 0) syslog(LOG_ERR, "SF57 GPADC: init failed %d\n", ret);
+#endif
+#ifdef CONFIG_SF57_TSEN
+  ret = sf57_tsen_initialize();
+  if (ret < 0) syslog(LOG_ERR, "SF57 TSEN: init failed %d\n", ret);
+#endif
+#ifdef CONFIG_SF57_WDT1
+  ret = sf57_wdt1_initialize();
+  if (ret < 0) syslog(LOG_ERR, "SF57 WDT1: init failed %d\n", ret);
+#endif
 #ifdef CONFIG_SF57_WDT
   ret = sf57_wdt_initialize();
-  if (ret < 0) return ret;
+  if (ret < 0) syslog(LOG_ERR, "SF57 WDT: init failed %d\n", ret);
 #endif
-#ifdef CONFIG_RTC_DRIVER
+#if defined(CONFIG_SF57_RTC) && defined(CONFIG_RTC_DRIVER)
   ret = sf57_rtc_initialize();
   if (ret < 0) syslog(LOG_ERR, "SF57 RTC device: %d\n", ret);
 #endif
@@ -316,19 +322,28 @@ int board_app_initialize(uintptr_t arg)
          (unsigned int)bytes, SF57_PSRAM_SIZE / (1024u * 1024u), status);
 #endif
 #endif
+#ifdef CONFIG_SF57_EPD_AUDIO
+  /* V1.1 sheet 8: NS4150B CTRL and dual microphone LDO enable. */
+
+  ret = sf57_audio_initialize(54, 57);
+  if (ret < 0)
+    {
+      syslog(LOG_ERR, "SF57 EPD: audio setup failed %d\n", ret);
+    }
+#endif
 #ifdef CONFIG_FS_PROCFS
   ret = nx_mount(NULL, "/proc", "procfs", 0, NULL);
   if (ret < 0 && ret != -EBUSY)
     {
-      return ret;
+      syslog(LOG_ERR, "SF57 procfs: mount failed %d\n", ret);
     }
 #endif
-#ifdef CONFIG_MTD
+#ifdef CONFIG_SF57_NOR
   ret = sf57_nor_register("/dev/nor-data");
 #  ifdef CONFIG_FS_LITTLEFS
   if (ret == OK)
     {
-      /* Existing volumes mount directly. Only inspect the full 4 MiB on
+      /* Existing volumes mount directly. Inspect the full partition on
        * a failed mount, and format exclusively erased media. */
       ret = nx_mount("/dev/nor-data", "/data", "littlefs", 0, NULL);
       if (ret < 0)
@@ -359,13 +374,15 @@ int board_app_initialize(uintptr_t arg)
   if (ret < 0)
     syslog(LOG_WARNING, "SF57: NOR data setup returned %d\n", ret);
 #endif
-#ifdef CONFIG_SF57_GPIO
+#if !defined(CONFIG_SF57_BOARD_EPD) && defined(CONFIG_SF57_GPIO) && \
+    (!defined(CONFIG_SF57_BOARD_INPUT) || \
+    defined(CONFIG_SF57_BOARD_IO))
   /* Expansion header J3 pins 26/28 (skip when used as USART1 RTS/CTS). */
 #  if !defined(CONFIG_USART1_IFLOWCONTROL) && !defined(CONFIG_USART1_OFLOWCONTROL)
   ret = sf57_gpio_register(41, GPIO_OUTPUT_PIN, false);
-  if (ret < 0) return ret;
+  if (ret < 0) syslog(LOG_ERR, "SF57 GPIO41: register failed %d\n", ret);
   ret = sf57_gpio_register(42, GPIO_INTERRUPT_BOTH_PIN, false);
-  if (ret < 0) return ret;
+  if (ret < 0) syslog(LOG_ERR, "SF57 GPIO42: register failed %d\n", ret);
 #  endif
 #endif
 
@@ -374,16 +391,18 @@ int board_app_initialize(uintptr_t arg)
   if (i2c == NULL)
     {
       syslog(LOG_ERR, "SF57 I2C1: init failed\n");
-      return -ENODEV;
     }
 #  ifdef CONFIG_I2C_DRIVER
-  ret = i2c_register(i2c, 1);
-  if (ret < 0) return ret;
+  else if ((ret = i2c_register(i2c, 1)) < 0)
+    {
+      /* The controller is still usable by board clients. */
+      syslog(LOG_ERR, "SF57 I2C1: register failed %d\n", ret);
+    }
 #  endif
 #endif
 
 #ifdef CONFIG_SF57_BOARD_DISPLAY
-  ret = board_lcd_initialize();
+  ret = i2c ? board_lcd_initialize() : -ENODEV;
 #  ifdef CONFIG_LCD_DEV
   if (ret == OK)
     {
@@ -396,11 +415,35 @@ int board_app_initialize(uintptr_t arg)
     }
 #endif
 
+#ifdef CONFIG_SF57_BOARD_INPUT
+  ret = sf57_input_initialize(i2c);
+  if (ret < 0)
+    {
+      syslog(LOG_ERR, "SF57 input: initialization failed %d\n", ret);
+    }
+#endif
+
 #ifdef CONFIG_SF57_BOARD_BLUETOOTH
-  ret = sf57_board_bluetooth(i2c);
+  ret = i2c ? sf57_board_bluetooth(i2c) : -ENODEV;
   if (ret < 0)
     {
       syslog(LOG_ERR, "SF57 BT: registration failed %d\n", ret);
+    }
+#endif
+
+#ifdef CONFIG_SF57_EPD_DISPLAY
+  ret = sf57_epd_initialize(i2c);
+  if (ret < 0)
+    {
+      syslog(LOG_ERR, "SF57 EPD: framebuffer setup failed %d\n", ret);
+    }
+#endif
+
+#ifdef CONFIG_SF57_EPD_INPUT
+  ret = sf57_epd_input_initialize();
+  if (ret < 0)
+    {
+      syslog(LOG_ERR, "SF57 EPD: input setup failed %d\n", ret);
     }
 #endif
 
@@ -474,18 +517,23 @@ int board_app_initialize(uintptr_t arg)
     if (spi == NULL)
       {
         syslog(LOG_ERR, "SF57 SPI2: init failed\n");
-        return -ENODEV;
       }
 #  ifdef CONFIG_SPI_DRIVER
-    ret = spi_register(spi, 2);
-    if (ret < 0) return ret;
+    else if ((ret = spi_register(spi, 2)) < 0)
+      {
+        syslog(LOG_ERR, "SF57 SPI2: register failed %d\n", ret);
+      }
 #  endif
   }
 #endif
 
 #if defined(CONFIG_SF57_WIFI)
   {
-    ret = sf57_wifi_power(i2c, true);
+#ifdef CONFIG_SF57_BOARD_EPD
+    ret = sf57_epd_wifi_power(true);
+#else
+    ret = i2c ? sf57_wifi_power(i2c, true) : -ENODEV;
+#endif
     if (ret < 0)
       {
         syslog(LOG_ERR, "SF57 WiFi: power-on failed %d\n", ret);
@@ -506,28 +554,17 @@ int board_app_initialize(uintptr_t arg)
 #endif
 
 #ifdef CONFIG_SF57_SDCARD
-  {
-    bool card_present = false;
-    ret = sf57_board_tf_detect(i2c, &card_present);
-    if (ret < 0)
-      {
-        syslog(LOG_WARNING, "SF57 SD1 card detect returned %d\n", ret);
-      }
-    else if (!card_present)
-      {
-        syslog(LOG_INFO, "SF57 SD1 TF slot empty, probe skipped\n");
-      }
-    else
-      {
-        syslog(LOG_INFO, "SF57 SD1 TF card detected, probing slot\n");
-        ret = mmcsd_slotinitialize(0, sf57_sdio_initialize(0));
-        if (ret < 0)
-          {
-            syslog(LOG_ERR, "SF57 SD1 slot setup returned %d\n", ret);
-          }
-      }
-  }
+#ifdef CONFIG_SF57_BOARD_EPD
+  ret = sf57_tf_initialize(NULL);
+#else
+  ret = i2c ? sf57_tf_initialize(i2c) : -ENODEV;
 #endif
+  if (ret < 0)
+    {
+      syslog(LOG_ERR, "SF57 TF slot setup returned %d\n", ret);
+    }
+#endif
+
 #ifdef CONFIG_CDCACM
   {
     FAR void *usbhandle = NULL;
@@ -558,24 +595,14 @@ int board_app_initialize(uintptr_t arg)
 
 
 #ifdef CONFIG_BOARDCTL_RESET_CAUSE
-/* Reset-cause capture.
- *
- * SF32LB57 records the reason of the last reset in two places:
- *  - WDT1_FG.RST_FG latches when the HCPU watchdog resets the chip.  This is
- *    the only path the 57x offers for WDT1: PMUC has no WDT1 reboot-cause
- *    bit, only the IWDT one.
- *  - PMUC.{CR,WSR} in the always-on domain, which records soft reset
- *    requests, IWDT resets and low-power wakeup sources.
- * Both are sticky across a reset, so snapshot them before the peripheral
- * drivers reconfigure anything, then clear them.
+/* Only IWDT can request a whole-chip watchdog reset on the 57x.
+ * Capture PMUC status before the peripheral drivers change wake sources.
  */
 
 #define SF57_PMUC_BASE        0x500ca000u
 #define SF57_PMUC_CR          (SF57_PMUC_BASE + 0x00u)
 #define SF57_PMUC_WSR         (SF57_PMUC_BASE + 0x08u)
 #define SF57_PMUC_WCR         (SF57_PMUC_BASE + 0x0cu)
-#define SF57_WDT1_BASE        0x50094000u
-#define SF57_WDT1_FG          (SF57_WDT1_BASE + 0x1cu)
 #define SF57_REG32(a)         (*(volatile uint32_t *)(uintptr_t)(a))
 
 #define SF57_PMUC_CR_HIBER_EN (1u << 2)
@@ -588,8 +615,6 @@ int board_app_initialize(uintptr_t arg)
 #define SF57_PMUC_WSR_LOWBAT  (1u << 29)
 #define SF57_PMUC_WSR_PWRKEY  (1u << 30)
 #define SF57_PMUC_WSR_PINS    0x000007ffu  /* PA33..42, PA24..27 */
-#define SF57_WDT1_FG_RST_CLR  (1u << 0)
-#define SF57_WDT1_FG_RST      (1u << 1)
 
 static bool g_sf57_reset_captured;
 static enum boardioc_reset_cause_e g_sf57_reset_cause;
@@ -599,7 +624,6 @@ void sf57_reset_capture(void)
 {
   uint32_t wsr;
   uint32_t cr;
-  uint32_t fg;
 
   if (g_sf57_reset_captured)
     {
@@ -608,17 +632,11 @@ void sf57_reset_capture(void)
 
   wsr = SF57_REG32(SF57_PMUC_WSR);
   cr = SF57_REG32(SF57_PMUC_CR);
-  fg = SF57_REG32(SF57_WDT1_FG);
 
   g_sf57_reset_captured = true;
   g_sf57_reset_flag = wsr;
 
-  if ((fg & SF57_WDT1_FG_RST) != 0)
-    {
-      g_sf57_reset_cause = BOARDIOC_RESETCAUSE_SYS_RWDT;
-      g_sf57_reset_flag = fg;
-    }
-  else if ((wsr & (SF57_PMUC_WSR_IWDTRST | SF57_PMUC_WSR_IWDT)) != 0)
+  if ((wsr & (SF57_PMUC_WSR_IWDTRST | SF57_PMUC_WSR_IWDT)) != 0)
     {
       g_sf57_reset_cause = BOARDIOC_RESETCAUSE_SYS_RWDT;
     }
@@ -648,11 +666,6 @@ void sf57_reset_capture(void)
     }
 
   /* Clear the sticky sources now that they have been snapshotted. */
-
-  if ((fg & SF57_WDT1_FG_RST) != 0)
-    {
-      SF57_REG32(SF57_WDT1_FG) = SF57_WDT1_FG_RST_CLR;
-    }
 
   if (wsr != 0)
     {

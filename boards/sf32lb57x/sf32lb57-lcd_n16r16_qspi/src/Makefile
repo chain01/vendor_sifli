@@ -1,6 +1,22 @@
 # SPDX-License-Identifier: Apache-2.0
 include $(TOPDIR)/Make.defs
 CSRCS = sf57_board.c
+ifeq ($(CONFIG_SF57_SDCARD),y)
+CSRCS += sf57_tf.c
+CFLAGS += ${INCDIR_PREFIX}$(TOPDIR)/drivers/platform/ioexpander
+endif
+ifeq ($(CONFIG_SF57_BOARD_EPD)$(CONFIG_SF57_WIFI),yy)
+CSRCS += sf57_epd_wifi.c
+endif
+ifeq ($(CONFIG_SF57_EPD_DISPLAY),y)
+CSRCS += sf57_epd.c
+endif
+ifeq ($(CONFIG_SF57_EPD_INPUT),y)
+CSRCS += sf57_epd_input.c
+endif
+ifneq ($(filter y,$(CONFIG_SF57_BOARD_INPUT) $(CONFIG_SF57_EPD_INPUT)),)
+CSRCS += sf57_input.c
+endif
 ifeq ($(CONFIG_SF57_BOARD_DISPLAY),y)
 CSRCS += sf57_display.c
 ifeq ($(CONFIG_ETC_ROMFS)$(CONFIG_LCD_DEV),yy)

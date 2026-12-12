@@ -44,6 +44,33 @@ int sf57_pinmux_set_input(unsigned int pin)
   return sf57_pinmux_set_fixed(pin, 0, SF57_PIN_INPUT);
 }
 
+int sf57_pinmux_set_output(unsigned int pin, bool high)
+{
+  if (pin >= SF57_GPIO_COUNT)
+    {
+      return -EINVAL;
+    }
+
+  /* Set the output latch before connecting the driver to a power gate.
+   * Repeated writes must never briefly put an enabled rail in high-Z.
+   */
+
+  putreg32(SF57_GPIO_CLOCK, SF57_RCC_ESR2);
+  sf57_gpio_latch(pin, high);
+  sf57_gpio_drive(pin, true);
+  return sf57_pinmux_set_fixed(pin, 0, 0);
+}
+
+int sf57_pinmux_read(unsigned int pin)
+{
+  if (pin >= SF57_GPIO_COUNT)
+    {
+      return -EINVAL;
+    }
+
+  return (getreg32(sf57_bank(pin)) & sf57_bit(pin)) != 0;
+}
+
 int sf57_pinmux_set_drive(unsigned int pin, unsigned int milliamps)
 {
   uint32_t drive;

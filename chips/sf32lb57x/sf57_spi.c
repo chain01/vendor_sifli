@@ -1,13 +1,18 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 
 #include <nuttx/config.h>
+#include <nuttx/arch.h>
+#include <nuttx/irq.h>
 #include <nuttx/mutex.h>
 #include <nuttx/clock.h>
 #include <nuttx/spi/spi.h>
 #include <errno.h>
 #include <stdbool.h>
+#include <string.h>
+#ifdef CONFIG_SF57_UART_DMA
+#  include <arch/chip/sf57_bus.h>
+#endif
 #ifdef CONFIG_SF57_GPDMA
-#  include <string.h>
 #  include <nuttx/cache.h>
 #  include <nuttx/semaphore.h>
 #endif
@@ -26,7 +31,7 @@
 #define SPI_CLOCK_ENABLE  (1u << 27)
 #define SPI_CLOCK_BYPASS  (1u << 26)
 #define SPI_DIVIDER       (127u << 19)
-#define SPI_LOOPBACK      (1u << 12)
+#define SPI_DI_SEL        (1u << 28)
 #define SPI_PHASE         (1u << 11)
 #define SPI_POLARITY      (1u << 10)
 #define SPI_WORD_SIZE     (31u << 5)
@@ -43,6 +48,7 @@
 #define SPI_DMA_TX_IRQ      (1u << 3)
 #define SPI_DMA_RX_OVERRUN  (1u << 20)
 #define SPI_DMA_BUFFER_SIZE 256u
+#define SPI_DMA_UNAVAILABLE 1
 #endif
 
 struct sf57_spi_priv_s
@@ -71,6 +77,9 @@ struct sf57_spi_priv_s
   unsigned int     bits;
   int              error;
   bool             initialized;
+#ifdef CONFIG_SF57_BUSCTL
+  struct sf57_spi_stats_s stats;
+#endif
 };
 
 static inline uint32_t spi_getreg(FAR struct sf57_spi_priv_s *priv, uint32_t off)
@@ -82,6 +91,37 @@ static inline void spi_putreg(FAR struct sf57_spi_priv_s *priv, uint32_t off,
                               uint32_t val)
 {
   putreg32(val, priv->base + off);
+}
+
+/* SSE crosses into the serial clock domain. Keep it low while changing
+ * the divider, polarity or word size and allow the new clock to settle
+ * before the first FIFO access (slowest supported SCLK is 48 MHz / 127).
+ */
+static void spi_activate(FAR struct sf57_spi_priv_s *priv)
+{
+  spi_putreg(priv, SPI_CTRL_OFF, priv->ctrl);
+  up_udelay(4);
+  spi_putreg(priv, SPI_CTRL_OFF, priv->ctrl | SPI_ENABLE);
+  up_udelay(4);
+}
+
+/* The RX FIFO can report empty while the read pointer is still a word
+ * ahead after a short transfer followed by an SSE change. Reset only
+ * this SPI instance, before a new transaction with CS inactive.
+ */
+static void spi_reset(FAR struct sf57_spi_priv_s *priv)
+{
+  irqstate_t flags = up_irq_save();
+  modifyreg32(SF57_RCC, 0, priv->rcc_bit);
+  up_udelay(2);
+  modifyreg32(SF57_RCC, priv->rcc_bit, 0);
+  up_irq_restore(flags);
+  up_udelay(2);
+
+  spi_putreg(priv, SPI_FRAMECTRL_OFF, 0);
+  spi_putreg(priv, SPI_INTEN_OFF, 0);
+  spi_putreg(priv, SPI_FIFOCTRL_OFF, 0);
+  spi_activate(priv);
 }
 
 static int spi_bus_lock(FAR struct spi_dev_s *dev, bool acquire)
@@ -108,7 +148,19 @@ static int spi_bus_lock(FAR struct spi_dev_s *dev, bool acquire)
 static void spi_select(FAR struct spi_dev_s *dev, uint32_t devid, bool selected)
 {
   FAR struct sf57_spi_priv_s *priv = (FAR struct sf57_spi_priv_s *)dev;
-  (void)devid;
+  if (SPIDEVID_INDEX(devid) != 0)
+    {
+      /* Each expansion port exposes CS0 only. Never clock CS0 for CS1. */
+      if (selected) priv->error = -ENODEV;
+      return;
+    }
+
+  if (selected &&
+      (getreg32(sf57_bank(priv->cs_pin) + 4) & sf57_bit(priv->cs_pin)))
+    {
+      spi_reset(priv);
+    }
+
   sf57_gpio_latch(priv->cs_pin, !selected);
 }
 
@@ -119,8 +171,9 @@ static void spi_configure(FAR struct sf57_spi_priv_s *priv, uint32_t mask,
   if (next != priv->ctrl)
     {
       spi_putreg(priv, SPI_CTRL_OFF, priv->ctrl);
+      up_udelay(4);
       priv->ctrl = next;
-      spi_putreg(priv, SPI_CTRL_OFF, priv->ctrl | SPI_ENABLE);
+      spi_activate(priv);
     }
 }
 
@@ -130,13 +183,16 @@ static uint32_t spi_frequency(FAR struct spi_dev_s *dev, uint32_t hz)
 
   if (!hz)
     {
+      priv->error = -EINVAL;
       return 0;
     }
 
   uint32_t div = 1u + (SF57_XTAL_HZ - 1u) / hz;
   if (div > 127u)
     {
-      div = 127u;
+      /* The 7-bit divider cannot satisfy a lower speed ceiling. */
+      priv->error = -ERANGE;
+      return 0;
     }
 
   spi_configure(priv, SPI_DIVIDER | SPI_CLOCK_BYPASS,
@@ -148,6 +204,12 @@ static void spi_mode(FAR struct spi_dev_s *dev, enum spi_mode_e m)
 {
   FAR struct sf57_spi_priv_s *priv = (FAR struct sf57_spi_priv_s *)dev;
   uint32_t bits = 0;
+
+  if ((unsigned int)m > SPIDEV_MODE3)
+    {
+      priv->error = -EINVAL;
+      return;
+    }
 
   if (m == SPIDEV_MODE1 || m == SPIDEV_MODE3)
     {
@@ -166,10 +228,18 @@ static void spi_bits(FAR struct spi_dev_s *dev, int nbits)
 {
   FAR struct sf57_spi_priv_s *priv = (FAR struct sf57_spi_priv_s *)dev;
 
-  if (nbits == 8 || nbits == 16)
+  /* DSS stores the bit count minus one. NuttX uses one byte per word
+   * through 8 bits and two bytes through 16. DMA remains 8/16 only.
+   */
+
+  if (nbits >= 4 && nbits <= 16)
     {
       priv->bits = (unsigned int)nbits;
       spi_configure(priv, SPI_WORD_SIZE, ((uint32_t)(nbits - 1)) << 5);
+    }
+  else
+    {
+      priv->error = -EINVAL;
     }
 }
 
@@ -189,10 +259,28 @@ static int spi_wait_flag(FAR struct sf57_spi_priv_s *priv, uint32_t mask,
   return -ETIMEDOUT;
 }
 
+/* Disabling SSE does not flush the receive FIFO. In particular, a
+ * previous overrun or interrupted transfer may have left words pending.
+ * Check only with the shifter idle and DMA requests disabled.
+ */
+
+static int spi_drain(FAR struct sf57_spi_priv_s *priv)
+{
+  int ret = spi_wait_flag(priv, SPI_BUSY, false);
+  if (ret < 0) return ret;
+  for (int i = 0; i < 32; i++)
+    {
+      if (!(spi_getreg(priv, SPI_STATUS_OFF) & SPI_RX_DATA)) return OK;
+      (void)spi_getreg(priv, SPI_DATA_OFF);
+    }
+
+  return (spi_getreg(priv, SPI_STATUS_OFF) & SPI_RX_DATA) ? -EIO : OK;
+}
+
 static void spi_recover(FAR struct sf57_spi_priv_s *priv)
 {
-  spi_putreg(priv, SPI_CTRL_OFF, priv->ctrl);
-  spi_putreg(priv, SPI_CTRL_OFF, priv->ctrl | SPI_ENABLE);
+  spi_activate(priv);
+  (void)spi_drain(priv);
 }
 
 static uint32_t spi_send_word(FAR struct spi_dev_s *dev, uint32_t value)
@@ -213,6 +301,9 @@ static uint32_t spi_send_word(FAR struct spi_dev_s *dev, uint32_t value)
 
   if (priv->error == OK)
     {
+#ifdef CONFIG_SF57_BUSCTL
+      priv->stats.pio_words++;
+#endif
       return spi_getreg(priv, SPI_DATA_OFF) & ((1u << priv->bits) - 1u);
     }
 
@@ -249,6 +340,8 @@ static int spi_dma_chunk(FAR struct sf57_spi_priv_s *priv,
   uintptr_t datareg = priv->base + SPI_DATA_OFF;
   uint32_t fifo = spi_getreg(priv, SPI_FIFOCTRL_OFF);
   uint32_t inte = spi_getreg(priv, SPI_INTEN_OFF);
+  bool rxarmed = false;
+  bool txarmed = false;
   int ret;
   int stopret;
 
@@ -270,41 +363,46 @@ static int spi_dma_chunk(FAR struct sf57_spi_priv_s *priv,
   ret = DMA_START(rxchan, spi_dma_done, &received, rxaddr, datareg, len);
   if (ret == OK)
     {
+      rxarmed = true;
       ret = DMA_START(txchan, spi_dma_done, &sent, datareg, txaddr, len);
     }
 
   if (ret == OK)
     {
+      txarmed = true;
       spi_putreg(priv, SPI_INTEN_OFF, inte & ~(SPI_DMA_RX_IRQ | SPI_DMA_TX_IRQ));
+      /* Pause SCLK on a full receive FIFO until DMA can drain it. */
       spi_putreg(priv, SPI_FIFOCTRL_OFF,
-                 (fifo & ~SPI_DMA_RX_STALL) | SPI_DMA_RX_ENABLE |
+                 fifo | SPI_DMA_RX_STALL | SPI_DMA_RX_ENABLE);
+      spi_putreg(priv, SPI_FIFOCTRL_OFF,
+                 fifo | SPI_DMA_RX_STALL | SPI_DMA_RX_ENABLE |
                  SPI_DMA_TX_ENABLE);
 
       ret = nxsem_tickwait_uninterruptible(&sent.sem, MSEC2TICK(100));
-      if (ret == OK && sent.result < 0)
+      if (ret == OK && sent.result != (ssize_t)len)
         {
-          ret = (int)sent.result;
+          ret = sent.result < 0 ? (int)sent.result : -EIO;
         }
 
       if (ret == OK)
         {
           ret = nxsem_tickwait_uninterruptible(&received.sem, MSEC2TICK(100));
-          if (ret == OK && received.result < 0)
+          if (ret == OK && received.result != (ssize_t)len)
             {
-              ret = (int)received.result;
+              ret = received.result < 0 ? (int)received.result : -EIO;
             }
         }
     }
 
   spi_putreg(priv, SPI_FIFOCTRL_OFF, fifo);
   spi_putreg(priv, SPI_INTEN_OFF, inte);
-  stopret = DMA_STOP(txchan);
+  stopret = txarmed ? DMA_STOP(txchan) : OK;
   if (ret == OK && stopret < 0)
     {
       ret = stopret;
     }
 
-  stopret = DMA_STOP(rxchan);
+  stopret = rxarmed ? DMA_STOP(rxchan) : OK;
   if (ret == OK && stopret < 0)
     {
       ret = stopret;
@@ -351,17 +449,25 @@ static int spi_dma_exchange(FAR struct sf57_spi_priv_s *priv,
       return -ENODEV;
     }
 
+#ifdef CONFIG_SF57_UART_DMA
+  rxchan = sf57_dma_try_get(priv->dma_rx_chan);
+#else
   rxchan = DMA_GET_CHAN(dma, priv->dma_rx_chan);
+#endif
   if (rxchan == NULL)
     {
-      return -EBUSY;
+      return SPI_DMA_UNAVAILABLE;
     }
 
+#ifdef CONFIG_SF57_UART_DMA
+  txchan = sf57_dma_try_get(priv->dma_tx_chan);
+#else
   txchan = DMA_GET_CHAN(dma, priv->dma_tx_chan);
+#endif
   if (txchan == NULL)
     {
       DMA_PUT_CHAN(dma, rxchan);
-      return -EBUSY;
+      return SPI_DMA_UNAVAILABLE;
     }
 
   memset(&rxconfig, 0, sizeof(rxconfig));
@@ -394,6 +500,13 @@ static int spi_dma_exchange(FAR struct sf57_spi_priv_s *priv,
       size_t len = frames * width;
 
       ret = spi_dma_chunk(priv, rxchan, txchan, input, output, len);
+#ifdef CONFIG_SF57_BUSCTL
+      if (ret == OK)
+        {
+          priv->stats.dma_words += frames;
+          priv->stats.dma_chunks++;
+        }
+#endif
       if (input)
         {
           input += len;
@@ -418,37 +531,49 @@ static void spi_exchange(FAR struct spi_dev_s *dev, FAR const void *tx,
 {
   FAR struct sf57_spi_priv_s *priv = (FAR struct sf57_spi_priv_s *)dev;
 
+  if (!priv->error && words)
+    {
+      priv->error = spi_drain(priv);
+      if (priv->error)
+        {
+          spi_recover(priv);
+          return;
+        }
+    }
+
 #ifdef CONFIG_SF57_GPDMA
   if (priv->use_dma && priv->error == OK && words >= 32 &&
       (priv->bits == 8 || priv->bits == 16))
     {
       priv->error = spi_dma_exchange(priv, tx, rx, words);
-      if (priv->error < 0)
+      if (priv->error == SPI_DMA_UNAVAILABLE)
         {
-          spi_recover(priv);
+          /* No channel pair available, and no data has been clocked.
+           * Continue in PIO mode without replaying a partial transfer.
+           */
+          priv->error = OK;
         }
-
-      return;
+      else
+        {
+          if (priv->error < 0) spi_recover(priv);
+          return;
+        }
     }
 #endif
 
   for (size_t i = 0; i < words && !priv->error; i++)
     {
+      size_t width = priv->bits > 8 ? 2u : 1u;
       uint32_t val = 0xffffu;
       if (tx)
         {
-          val = priv->bits > 8 ? ((FAR const uint16_t *)tx)[i] :
-                                 ((FAR const uint8_t *)tx)[i];
+          memcpy(&val, (const uint8_t *)tx + width * i, width);
         }
 
-      val = spi_send_word(dev, val);
-      if (rx && priv->bits > 8)
+      val = spi_send_word(dev, val & ((1u << priv->bits) - 1u));
+      if (rx && !priv->error)
         {
-          ((FAR uint16_t *)rx)[i] = (uint16_t)val;
-        }
-      else if (rx)
-        {
-          ((FAR uint8_t *)rx)[i] = (uint8_t)val;
+          memcpy((uint8_t *)rx + width * i, &val, width);
         }
     }
 
@@ -462,6 +587,14 @@ static void spi_exchange(FAR struct spi_dev_s *dev, FAR const void *tx,
     }
 }
 
+#ifdef CONFIG_SPI_CMDDATA
+static int spi_cmddata(FAR struct spi_dev_s *dev, uint32_t devid, bool cmd)
+{
+  /* Neither expansion SPI port has a board-defined D/C pin. */
+  return -ENOSYS;
+}
+#endif
+
 static const struct spi_ops_s g_spi_ops =
 {
   .lock         = spi_bus_lock,
@@ -469,6 +602,9 @@ static const struct spi_ops_s g_spi_ops =
   .setfrequency = spi_frequency,
   .setmode      = spi_mode,
   .setbits      = spi_bits,
+#ifdef CONFIG_SPI_CMDDATA
+  .cmddata      = spi_cmddata,
+#endif
   .send         = spi_send_word,
   .exchange     = spi_exchange
 };
@@ -585,24 +721,26 @@ FAR struct spi_dev_s *sf57_spi_initialize(int bus)
       return NULL;
     }
 
-  spi_putreg(priv, SPI_CTRL_OFF, priv->ctrl);
-  spi_putreg(priv, SPI_FRAMECTRL_OFF, 0);
-  spi_putreg(priv, SPI_INTEN_OFF, 0);
-  spi_putreg(priv, SPI_FIFOCTRL_OFF, 0);
-  spi_putreg(priv, SPI_CTRL_OFF, priv->ctrl | SPI_ENABLE);
+  spi_reset(priv);
   priv->initialized = true;
   return &priv->dev;
 }
 
-int sf57_spi_loopback(int bus, unsigned hz, enum spi_mode_e m, int width,
-                      FAR const void *tx, FAR void *rx, size_t n)
+static int spi_echo(int bus, unsigned hz, enum spi_mode_e m, int width,
+                    FAR const void *tx, FAR void *rx, size_t n, bool wire)
 {
   FAR struct sf57_spi_priv_s *priv = sf57_spi_lookup(bus);
   int ret;
 
-  if (priv == NULL)
+  if (priv == NULL || !priv->initialized)
     {
       return -ENODEV;
+    }
+
+  if (!hz || !tx || !rx || !n || width < 4 || width > 16 ||
+      (unsigned int)m > SPIDEV_MODE3)
+    {
+      return -EINVAL;
     }
 
   ret = spi_bus_lock(&priv->dev, true);
@@ -613,15 +751,77 @@ int sf57_spi_loopback(int bus, unsigned hz, enum spi_mode_e m, int width,
 
   uint32_t saved = priv->ctrl;
   unsigned int saved_bits = priv->bits;
+
+  /* Neither test selects a peripheral or reroutes a pad. A concurrent
+   * pin owner or an asserted CS means the bus is unsafe to exercise.
+   */
+
+  if ((getreg32(SF57_PIN_PA(priv->dio_pin)) & 0xff) != priv->dio_func ||
+      (getreg32(SF57_PIN_PA(priv->di_pin)) & 0xff) != priv->di_func ||
+      (getreg32(SF57_PIN_PA(priv->clk_pin)) & 0xff) != priv->clk_func ||
+      (getreg32(SF57_PIN_PA(priv->cs_pin)) & 0xff) != 0 ||
+      !(getreg32(sf57_bank(priv->cs_pin) + 4) & sf57_bit(priv->cs_pin)))
+    {
+      spi_bus_lock(&priv->dev, false);
+      return -EBUSY;
+    }
+
   spi_frequency(&priv->dev, hz);
   spi_mode(&priv->dev, m);
   spi_bits(&priv->dev, width);
-  spi_configure(priv, 0, SPI_LOOPBACK);
+  /* For the local echo test sample the driven DIO line. LBM alone reads
+   * back as zero on the 57. Restore the normal separate DI on exit.
+   */
+  spi_configure(priv, SPI_DI_SEL, wire ? 0 : SPI_DI_SEL);
+  spi_reset(priv);
+#ifdef CONFIG_SF57_BUSCTL
+  uint32_t before = spi_getreg(priv, SPI_STATUS_OFF);
+#endif
   spi_exchange(&priv->dev, tx, rx, n);
+#ifdef CONFIG_SF57_BUSCTL
+  if (priv->error || ((width == 8 || width == 16) &&
+                      memcmp(tx, rx, n * (width / 8)) != 0))
+    {
+      syslog(LOG_ERR, "SPI%d ctrl=%08lx fifo=%08lx sr=%08lx->%08lx err=%d\n",
+             bus, (unsigned long)spi_getreg(priv, SPI_CTRL_OFF),
+             (unsigned long)spi_getreg(priv, SPI_FIFOCTRL_OFF),
+             (unsigned long)before, (unsigned long)spi_getreg(priv, SPI_STATUS_OFF),
+             priv->error);
+    }
+#endif
   spi_configure(priv, UINT32_MAX, saved);
   priv->bits = saved_bits;
   return spi_bus_lock(&priv->dev, false);
 }
+
+int sf57_spi_loopback(int bus, unsigned hz, enum spi_mode_e m, int width,
+                      FAR const void *tx, FAR void *rx, size_t n)
+{
+  return spi_echo(bus, hz, m, width, tx, rx, n, false);
+}
+
+#ifdef CONFIG_SF57_BUSCTL
+int sf57_spi_stats(int bus, struct sf57_spi_stats_s *out)
+{
+  struct sf57_spi_priv_s *priv = sf57_spi_lookup(bus);
+  if (!priv || !priv->initialized) return -ENODEV;
+  if (!out) return -EINVAL;
+  int ret = nxmutex_lock(&priv->lock);
+  if (ret < 0) return ret;
+  *out = priv->stats;
+#ifdef CONFIG_SF57_GPDMA
+  out->dma_enabled = priv->use_dma;
+#endif
+  nxmutex_unlock(&priv->lock);
+  return OK;
+}
+
+int sf57_spi_wire(int bus, unsigned hz, enum spi_mode_e m, int width,
+                  const void *tx, void *rx, size_t n)
+{
+  return spi_echo(bus, hz, m, width, tx, rx, n, true);
+}
+#endif
 
 #ifdef CONFIG_SF57_SPI2
 FAR struct spi_dev_s *sf57_spi2_initialize(void)

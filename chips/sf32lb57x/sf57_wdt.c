@@ -35,6 +35,9 @@
 
 #if defined(CONFIG_SF57_WDT) && defined(CONFIG_WATCHDOG)
 
+#define SF57_WDT_CLOCK_IMPLEMENTATION
+#include "sf57_wdt_clock.h"
+
 /****************************************************************************
  * Pre-processor Definitions
  ****************************************************************************/
@@ -56,14 +59,6 @@
 #define SF57_WDT_COUNT_SHIFT 3
 #define SF57_WDT_COUNT_MASK 0x00ffffffu
 #define SF57_WDT_WP_RELEASE 0x51ff8621u
-/* Measured on the SF32LB57 LCD board: the watchdog counts at the 10 kHz
- * RC oscillator, not at 32 kHz.  LXT is not ready on this board (the same
- * finding that made the RTC use LRC32), so the 32 kHz selection falls back
- * to rc10k.  Measured: 65536 reload ticks -> 6.3 s.
- */
-#define SF57_WDT_CLOCK_HZ   10441u /* measured rc10k: 5220 ticks per 500 ms */
-#define SF57_WDT_MAX_MS     ((uint32_t)(((uint64_t)SF57_WDT_COUNT_MASK * \
-                                         1000u) / SF57_WDT_CLOCK_HZ))
 #define SF57_WDT_WAIT       50000000u
 #define SF57_PMUC_WER       0x500ca004u
 #define SF57_PMUC_WER_IWDT  (1u << 17)
@@ -75,6 +70,7 @@
 struct sf57_wdt_lowerhalf_s
 {
   struct watchdog_lowerhalf_s lower;
+  uint32_t hz;
   uint32_t timeout;
   uint32_t reload;
   uint32_t reload2;
@@ -112,6 +108,14 @@ static void sf57_wdt_program(void)
 
 static int sf57_wdt_restart(FAR struct sf57_wdt_lowerhalf_s *priv)
 {
+  if (priv->hz == 0)
+    {
+      int hz = sf57_wdt_frequency();
+      if (hz < 0) return hz;
+      priv->hz = (uint32_t)hz;
+      priv->reload = priv->hz; /* Default period is one second. */
+    }
+
   sf57_wdt_program();
   putreg32(SF57_WDT_CMD_START, SF57_WDT_CCR);
   int ret = sf57_wdt_wait_active(true);
@@ -143,6 +147,16 @@ static int sf57_wdt_keepalive(FAR struct watchdog_lowerhalf_s *lower)
   FAR struct sf57_wdt_lowerhalf_s *priv =
     (FAR struct sf57_wdt_lowerhalf_s *)lower;
 
+  /* STOP and a delayed ping can arrive through different descriptors.
+   * KEEPALIVE must never arm a stopped system-reset watchdog.
+   */
+
+  if (!priv->started || !(getreg32(SF57_WDT_SR) & SF57_WDT_ACTIVE))
+    {
+      priv->started = false;
+      return -EIO;
+    }
+
   return sf57_wdt_restart(priv);
 }
 
@@ -162,8 +176,8 @@ static int sf57_wdt_getstatus(FAR struct watchdog_lowerhalf_s *lower,
   remaining = (sr >> SF57_WDT_COUNT_SHIFT) & SF57_WDT_COUNT_MASK;
   status->flags = active ? WDFLAGS_ACTIVE | WDFLAGS_RESET : 0;
   status->timeout = priv->timeout;
-  status->timeleft = active ?
-    (uint32_t)(((uint64_t)remaining * 1000u) / SF57_WDT_CLOCK_HZ) : 0;
+  status->timeleft = active && priv->hz ?
+    (uint32_t)(((uint64_t)remaining * 1000u) / priv->hz) : 0;
   return OK;
 }
 
@@ -174,8 +188,16 @@ static int sf57_wdt_settimeout(FAR struct watchdog_lowerhalf_s *lower,
     (FAR struct sf57_wdt_lowerhalf_s *)lower;
   uint64_t reload;
 
-  if (timeout == 0 || timeout > SF57_WDT_MAX_MS) return -EINVAL;
-  reload = ((uint64_t)timeout * SF57_WDT_CLOCK_HZ) / 1000u;
+  if (timeout == 0) return -EINVAL;
+  if (priv->hz == 0)
+    {
+      int hz = sf57_wdt_frequency();
+      if (hz < 0) return hz;
+      priv->hz = (uint32_t)hz;
+      priv->reload = priv->hz;
+    }
+
+  reload = ((uint64_t)timeout * priv->hz + 999u) / 1000u;
   if (reload == 0 || reload > SF57_WDT_COUNT_MASK) return -EINVAL;
 
   priv->timeout = timeout;
@@ -210,7 +232,8 @@ int sf57_wdt_initialize(void)
 
   g_sf57_wdt.lower.ops = &g_sf57_wdt_ops;
   g_sf57_wdt.timeout = 1000;
-  g_sf57_wdt.reload = SF57_WDT_CLOCK_HZ;
+  g_sf57_wdt.hz = 0;
+  g_sf57_wdt.reload = 0;
   g_sf57_wdt.reload2 = 0;
   g_sf57_wdt.started = false;
   putreg32(SF57_WDT_CMD_STOP, SF57_WDT_CCR);

@@ -40,7 +40,7 @@
 #define SF57_AES_BASE 0x5000d000u
 #define SF57_AES_COMMAND (SF57_AES_BASE + 0x00u)
 #define SF57_AES_STATUS (SF57_AES_BASE + 0x04u)
-#define SF57_AES_IRQ (SF57_AES_BASE + 0x08u)
+#define SF57_AES_IRQ_REG (SF57_AES_BASE + 0x08u)
 #define SF57_AES_SETTING (SF57_AES_BASE + 0x0cu)
 #define SF57_AES_AES_SETTING (SF57_AES_BASE + 0x10u)
 #define SF57_AES_DMA_IN (SF57_AES_BASE + 0x14u)
@@ -71,7 +71,7 @@
 #define SF57_AES_BLOCK_SIZE 16u
 #define SF57_AES_CACHE_LINE_SIZE 32u
 
-static mutex_t g_sf57_aes_lock = NXMUTEX_INITIALIZER;
+mutex_t g_sf57_aes_lock = NXMUTEX_INITIALIZER;
 static bool g_sf57_aes_initialized;
 
 static uintptr_t sf57_aes_dma_address(uintptr_t address) {
@@ -97,7 +97,7 @@ static int sf57_aes_wait_idle(void) {
 static void sf57_aes_reset(void) {
   putreg32(SF57_AES_COMMAND_RESET, SF57_AES_COMMAND);
   putreg32(0, SF57_AES_COMMAND);
-  putreg32(SF57_AES_IRQ_STATUS_MASK, SF57_AES_IRQ);
+  putreg32(SF57_AES_IRQ_STATUS_MASK, SF57_AES_IRQ_REG);
 }
 
 int up_cryptoinitialize(void) {
@@ -218,7 +218,7 @@ int aes_cypher(FAR void *out, FAR const void *in, size_t size,
     goto unlock;
   }
 
-  putreg32(SF57_AES_IRQ_STATUS_MASK, SF57_AES_IRQ);
+  putreg32(SF57_AES_IRQ_STATUS_MASK, SF57_AES_IRQ_REG);
   setting = hardware_mode | (key_length << SF57_AES_LENGTH_SHIFT);
   if (encrypt == CYPHER_ENCRYPT) {
     setting |= (1u << SF57_AES_OPERATION_SHIFT);
@@ -259,7 +259,7 @@ int aes_cypher(FAR void *out, FAR const void *in, size_t size,
     goto unlock;
   }
 
-  if ((getreg32(SF57_AES_IRQ) &
+  if ((getreg32(SF57_AES_IRQ_REG) &
        (SF57_AES_IRQ_BUS_ERROR | SF57_AES_IRQ_SETUP_ERROR)) != 0) {
     ret = -EIO;
     goto clear_irq;
@@ -271,7 +271,7 @@ int aes_cypher(FAR void *out, FAR const void *in, size_t size,
   ret = OK;
 
 clear_irq:
-  putreg32(SF57_AES_IRQ_STATUS_MASK, SF57_AES_IRQ);
+  putreg32(SF57_AES_IRQ_STATUS_MASK, SF57_AES_IRQ_REG);
 unlock:
   nxmutex_unlock(&g_sf57_aes_lock);
 cleanup:

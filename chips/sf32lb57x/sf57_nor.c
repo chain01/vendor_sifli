@@ -5,6 +5,7 @@
 #include <nuttx/mtd/mtd.h>
 #include <nuttx/mutex.h>
 #include <arch/board/sf57_layout.h>
+#include <arch/chip/perf.h>
 #include <errno.h>
 #include <string.h>
 #include <syslog.h>
@@ -96,9 +97,10 @@ static SRAM_CODE int nor_wait(void)
 
   do
     {
-      if (mpi_command(NOR_RDSR, SPI_DATA, 0, 1) != OK)
+      int ret = mpi_command(NOR_RDSR, SPI_DATA, 0, 1);
+      if (ret != OK)
         {
-          return -EIO;
+          return ret;
         }
 
       if ((REG32(MPI2_DR) & NOR_WIP) == 0)
@@ -340,13 +342,67 @@ static bool nor_bounds(off_t first, size_t count, size_t limit)
          count <= limit - (size_t)first;
 }
 
+#if defined(CONFIG_SF57_BOARD_IO) && defined(CONFIG_SF57_CPUFREQ)
+/* Sample only the masked interval. Convert cycles after restoring PRIMASK.
+ * No logging or extra flash access inside the SRAM command sequence.
+ */
+static struct sf57_nor_stats_s g_nor_stats;
+
+static void nor_record(bool erase, uint32_t cycles, uint32_t hz)
+{
+  if (cycles == 0 || hz == 0) return;
+  uint32_t us = ((uint64_t)cycles * 1000000u + hz - 1) / hz;
+  uint32_t *peak = erase ? &g_nor_stats.erase_us : &g_nor_stats.program_us;
+  if (us > *peak) *peak = us;
+  if (erase) g_nor_stats.erases++;
+  else g_nor_stats.programs++;
+}
+
+int sf57_nor_stats(struct sf57_nor_stats_s *stats)
+{
+  if (!stats) return -EINVAL;
+  int ret = nxmutex_lock(&g_nor_lock);
+  if (ret < 0) return ret;
+  *stats = g_nor_stats;
+  nxmutex_unlock(&g_nor_lock);
+  return 0;
+}
+#endif
+
+/* Call with g_nor_lock held. A NULL page requests one sector erase. */
+
+static int nor_update(uint32_t offset, const uint32_t *page)
+{
+  uint8_t flags;
+  int ret;
+#if defined(CONFIG_SF57_BOARD_IO) && defined(CONFIG_SF57_CPUFREQ)
+  uint32_t hz = sf57_hclk_hz();
+  uint32_t start;
+  uint32_t cycles;
+#endif
+
+  flags = nor_irq_save();
+#if defined(CONFIG_SF57_BOARD_IO) && defined(CONFIG_SF57_CPUFREQ)
+  start = REG32(0xe0001004u); /* DWT_CYCCNT */
+#endif
+  ret = nor_mutate(offset, page);
+  nor_invalidate(offset, page ? NOR_PAGE_SIZE : NOR_SECTOR_SIZE);
+#if defined(CONFIG_SF57_BOARD_IO) && defined(CONFIG_SF57_CPUFREQ)
+  cycles = REG32(0xe0001004u) - start;
+#endif
+  setprimask(flags);
+#if defined(CONFIG_SF57_BOARD_IO) && defined(CONFIG_SF57_CPUFREQ)
+  nor_record(page == NULL, cycles, hz);
+#endif
+  return ret;
+}
+
 static int nor_erase(struct mtd_dev_s *dev, off_t first, size_t count)
 {
   struct sf57_nor_part *part = (struct sf57_nor_part *)dev;
   unsigned int offset;
   size_t i;
   int ret = OK;
-  uint8_t flags;
 
   if (!nor_bounds(first, count, part->bytes / NOR_SECTOR_SIZE))
     {
@@ -362,10 +418,7 @@ static int nor_erase(struct mtd_dev_s *dev, off_t first, size_t count)
   offset = part->base - SF57_NOR_BASE + (size_t)first * NOR_SECTOR_SIZE;
   for (i = 0; i < count; i++, offset += NOR_SECTOR_SIZE)
     {
-      flags = nor_irq_save();
-      ret = nor_mutate(offset, NULL);
-      nor_invalidate(offset, NOR_SECTOR_SIZE);
-      setprimask(flags);
+      ret = nor_update(offset, NULL);
       if (ret < 0)
         {
           break;
@@ -420,7 +473,6 @@ static ssize_t nor_bwrite(struct mtd_dev_s *dev, off_t first, size_t count,
   size_t offset;
   size_t left;
   uint32_t data[NOR_PAGE_SIZE / sizeof(uint32_t)];
-  uint8_t flags;
   int ret = OK;
 
   if (!nor_bounds(first, count, part->bytes / NOR_PAGE_SIZE))
@@ -439,10 +491,7 @@ static ssize_t nor_bwrite(struct mtd_dev_s *dev, off_t first, size_t count,
     {
       /* Copy while XIP is available. The caller can supply a flash buffer. */
       memcpy(data, buffer, sizeof(data));
-      flags = nor_irq_save();
-      ret = nor_mutate(offset, data);
-      nor_invalidate(offset, sizeof(data));
-      setprimask(flags);
+      ret = nor_update(offset, data);
 
       if (ret < 0 || memcmp((const void *)(SF57_NOR_BASE + offset),
                             data, sizeof(data)) != 0)

@@ -1,7 +1,60 @@
 # SPDX-License-Identifier: Apache-2.0
 #
-# Board-specific options for sf32lb57-lcd_n16r16_qspi
-#
+# Shared SF32LB57GYD7N6 BSP. The profile sets the board identity, which
+# also selects the physical wiring for both SDMMC controllers.
+
+config SF57_BOARD_EPD
+	def_bool ARCH_BOARD_CUSTOM_NAME = "sf32lb57-epd-gyd7n6"
+	select SF57_I2C1
+
+config SF57_EPD_DISPLAY
+	bool "E0470A03 684x1216 monochrome framebuffer"
+	depends on SF57_BOARD_EPD && VIDEO_FB && MM_REGIONS > 1 && SF57_CPUFREQ
+	select FB_UPDATE
+	help
+		Expose /dev/fb0 as Y8. FBIO_UPDATE performs a synchronous
+		black/white update. No automatic power-up or refresh at boot.
+
+config SF57_EPD_VCOM_MV
+	int "Magnitude of negative VCOM in mV (see panel label)"
+	depends on SF57_EPD_DISPLAY
+	default 1500
+	range 1500 2500
+	help
+		Set in increments of 10 mV. This is a volatile setting only.
+
+config SF57_EPD_TEMP_C
+	int "Ambient temperature for E0470A03 waveform selection (C)"
+	depends on SF57_EPD_DISPLAY
+	range 0 50
+	default 28
+	help
+		MainBoard V1.1 has a fixed resistor at TS. Set the expected
+		ambient temperature when building for a different environment.
+
+config SF57_EPD_INPUT
+	bool "FT5446U touchscreen and PA34 resistor keys"
+	depends on SF57_BOARD_EPD && INPUT && DEV_GPIO && !SF57_BLUETOOTH
+	select SF57_I2C2
+	select SF57_GPIO
+	select INPUT_TOUCHSCREEN
+	select INPUT_KEYBOARD
+	select SCHED_LPWORK
+
+config SF57_EPD_AUDIO
+	bool "EPD stereo PDM microphones and mono speaker"
+	depends on SF57_BOARD_EPD && AUDIO && AUDIO_FORMAT_PCM
+	depends on !AUDIO_MULTI_SESSION && !AUDIO_EXCLUDE_STOP
+	depends on !AUDIO_EXCLUDE_PAUSE_RESUME && !AUDIO_CUSTOM_DEV_PATH
+	depends on !DISABLE_MQUEUE && BUILD_FLAT
+	select SF57_GPDMA
+	select AUDIO_DRIVER_SPECIFIC_BUFFERS
+	help
+		Use PDM1 and the on-chip DAC with the NS4150B amplifier.
+		Each direction has its own DMA ring and on-demand power.
+		Register /dev/audio/pcm0 (play) and /dev/audio/pcm1 (record).
+
+if !SF57_BOARD_EPD
 
 config SF57_BOARD_IO
 	bool "Enable default SF32LB57-LCD board I/O bundle (GPIO + I2C1 + SPI2)"
@@ -36,6 +89,18 @@ config SF57_BOARD_DISPLAY
 		P1_7. Reserve PA30..33 and PA37..39 for the QSPI ribbon. The
 		default SPI1/SPI2 expansion pin assignments overlap these pads.
 
+config SF57_BOARD_INPUT
+	bool "FT6146 touchscreen and PA34 resistor keys"
+	depends on SF57_BOARD_DISPLAY && INPUT && DEV_GPIO && !SF57_BLUETOOTH
+	select INPUT_TOUCHSCREEN
+	select INPUT_KEYBOARD
+	select SF57_GPIO
+	select SCHED_LPWORK
+	help
+		Use the ribbon touch controller on I2C1 with PA20 INT and AW9523
+		P1_6 RESET, and reserve PA34 / GPADC channel 6 for KEY1..3.
+		The radio calibration code also needs exclusive GPADC access.
+
 config SF57_LCD_SINGLE_DATA
 	bool "Use only LCDC1 D0 for pixel transfers"
 	depends on SF57_BOARD_DISPLAY
@@ -43,7 +108,17 @@ config SF57_LCD_SINGLE_DATA
 		Use the single-lane CO5300 RAM-write command and park D1-D3
 		as GPIO inputs. Select this when J3 pins 21 and 22 are linked.
 
-menu "SF32LB57-LCD Board Diagnostics and Benchmarks"
+endif # !SF57_BOARD_EPD
+
+menu "SF32LB57 Board Diagnostics and Benchmarks"
+
+config SF57_SOC_DIAG
+	bool "SoC ADC, die temperature, RTC alarm and watchdog tests (socctl)"
+	depends on BUILTIN && BUILD_FLAT && !DISABLE_SIGNALS
+	depends on SF57_GPADC && SF57_WDT1 && SF57_WDT
+	depends on SF57_RTC && RTC_DRIVER && RTC_ALARM
+	help
+		Install on-demand checks. Nothing is armed at boot.
 
 config SF57_EPIC_DIAG
 	bool "EPIC validation and counters (epictl)"
@@ -51,12 +126,13 @@ config SF57_EPIC_DIAG
 
 config SF57_MEMSPEED
 	bool "SRAM, HyperRAM and NOR throughput benchmark"
-	depends on MTD && BUILTIN && MM_REGIONS > 1
+	depends on SF57_NOR && BUILTIN && MM_REGIONS > 1 && !SF57_BOARD_EPD
 	---help---
 		Register the memspeed NSH command. The last 64 KiB of NOR are
 		reserved exclusively for its erase/program test.
 
 config SF57_AMP_COREMARK
+	depends on !SF57_ACPU
 	bool "Measure CoreMark on HCPU and ACPU using the mailboxes (CMake)"
 	depends on SF57_CPUFREQ && ARM_MPU && BUILTIN && BUILD_FLAT && !BENCHMARK_COREMARK
 	default n

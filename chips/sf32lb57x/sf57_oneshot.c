@@ -43,37 +43,7 @@
  * Pre-processor Definitions
  ****************************************************************************/
 
-#define SF57_LPTIM1_BASE      0x500c1000u
-#define SF57_LPTIM_ISR        (SF57_LPTIM1_BASE + 0x00u)
-#define SF57_LPTIM_ICR        (SF57_LPTIM1_BASE + 0x04u)
-#define SF57_LPTIM_IER        (SF57_LPTIM1_BASE + 0x08u)
-#define SF57_LPTIM_CFGR       (SF57_LPTIM1_BASE + 0x0cu)
-#define SF57_LPTIM_CR         (SF57_LPTIM1_BASE + 0x10u)
-#define SF57_LPTIM_ARR        (SF57_LPTIM1_BASE + 0x18u)
-#define SF57_LPTIM_CNT        (SF57_LPTIM1_BASE + 0x1cu)
-
-#define SF57_LPTIM_IRQ        (16 + 46)   /* LPTIM1_IRQn = 46 */
-
-/* Control register */
-
-#define LPTIM_CR_ENABLE       (1u << 0)
-#define LPTIM_CR_SNGSTRT      (1u << 1)
-#define LPTIM_CR_CNTSTRT      (1u << 2)
-#define LPTIM_CR_COUNTRST     (1u << 3)
-
-/* Configuration register */
-
-#define LPTIM_CFGR_CKSEL      (1u << 0)   /* 0: internal clock            */
-#define LPTIM_CFGR_INTCKSEL   (1u << 5)   /* 0: LP clock, 1: APB clock    */
-#define LPTIM_CFGR_PRESC_MASK (0x7u << 9) /* /1,2,4..128                  */
-
-/* Interrupt status / clear / enable */
-
-#define LPTIM_ISR_OF          (1u << 1)
-#define LPTIM_ICR_OFCLR       (1u << 1)
-#define LPTIM_IER_OFIE        (1u << 1)
-
-#define LPTIM_ARR_MAX         0x00ffffffu
+#include "sf57_lptim.h"
 
 /* Calibration: measure the LP oscillator over 5 system ticks and interpolate
  * with the 1 MHz SysTick down counter.  The SysTick reload value is 9999 on
@@ -84,7 +54,6 @@
 #define SF57_CAL_DEFAULT_HZ   10000u      /* LRC10 fallback */
 #define SF57_CAL_MIN_HZ       1000u
 #define SF57_CAL_MAX_HZ       200000u
-#define SF57_COUNTRST_TIMEOUT 100000u
 
 /****************************************************************************
  * Private Types
@@ -95,7 +64,7 @@ struct sf57_oneshot_s
   struct oneshot_lowerhalf_s lower;    /* Must be first */
   volatile bool              running;
   uint32_t                   reload;   /* ARR value of the active delay */
-  uint32_t                   last_arr; /* period of the last armed delay */
+  uint32_t                   last_arr; /* armed period or frozen elapsed count */
   uint32_t                   hz;       /* calibrated LP clock frequency */
 };
 
@@ -108,53 +77,6 @@ static struct sf57_oneshot_s g_sf57_oneshot;
 /****************************************************************************
  * Private Functions
  ****************************************************************************/
-
-/* Reset the 24-bit counter; the bit is self-clearing but bound the wait so a
- * dead LP clock cannot wedge the caller.
- */
-
-static int sf57_lptim_countreset(void)
-{
-  uint32_t n;
-
-  putreg32(LPTIM_CR_COUNTRST, SF57_LPTIM_CR);
-
-  for (n = 0; n < SF57_COUNTRST_TIMEOUT; n++)
-    {
-      if ((getreg32(SF57_LPTIM_CR) & LPTIM_CR_COUNTRST) == 0)
-        {
-          return OK;
-        }
-    }
-
-  return -ETIMEDOUT;
-}
-
-/* CNT lives in the asynchronous LP clock domain: read twice and use a stable
- * value (vendor SVD note).
- */
-
-static uint32_t sf57_lptim_count(void)
-{
-  uint32_t c0;
-  uint32_t c1;
-
-  do
-    {
-      c0 = getreg32(SF57_LPTIM_CNT) & LPTIM_ARR_MAX;
-      c1 = getreg32(SF57_LPTIM_CNT) & LPTIM_ARR_MAX;
-    }
-  while (c0 != c1);
-
-  return c0;
-}
-
-static void sf57_lptim_disable(void)
-{
-  putreg32(0, SF57_LPTIM_CR);
-  putreg32(0, SF57_LPTIM_IER);
-  putreg32(LPTIM_ICR_OFCLR, SF57_LPTIM_ICR);
-}
 
 /* Calibrate the LPTIM LP clock against the 1 MHz SysTick counter.  Called once
  * from initialize(), with interrupts enabled, so the system tick advances.
@@ -381,23 +303,31 @@ static int sf57_oneshot_cancel(FAR struct oneshot_lowerhalf_s *lower,
                                FAR struct timespec *ts)
 {
   FAR struct sf57_oneshot_s *priv = &g_sf57_oneshot;
+  uint32_t remaining = 0;
   uint32_t hz;
   irqstate_t flags;
 
   flags = up_irq_save();
-  sf57_lptim_stop();
-  up_irq_restore(flags);
+  hz = priv->hz ? priv->hz : SF57_CAL_DEFAULT_HZ;
+  if (priv->running)
+    {
+      /* Sample before stopping: disable clears the latched overflow. */
+      uint32_t elapsed = sf57_lptim_count();
+      if ((getreg32(SF57_LPTIM_ISR) & LPTIM_ISR_OF) == 0 &&
+          elapsed < priv->last_arr)
+        {
+          remaining = priv->last_arr - elapsed;
+        }
 
+      priv->last_arr -= remaining; /* Freeze elapsed time for current(). */
+      sf57_lptim_stop();
+    }
+
+  up_irq_restore(flags);
   if (ts != NULL)
     {
-      /* The upper half follows this call with current(), which reports the
-       * last programmed period for a stopped timer (see current()).
-       */
-
-      hz = priv->hz ? priv->hz : SF57_CAL_DEFAULT_HZ;
-      ts->tv_sec  = (time_t)(priv->last_arr / hz);
-      ts->tv_nsec = (long)(((uint64_t)(priv->last_arr % hz) *
-                            1000000000ull) / hz);
+      ts->tv_sec = remaining / hz;
+      ts->tv_nsec = (long)((uint64_t)(remaining % hz) * 1000000000ull / hz);
     }
 
   return OK;
@@ -437,11 +367,7 @@ static int sf57_oneshot_current(FAR struct oneshot_lowerhalf_s *lower,
     }
   else
     {
-      /* Stopped: report the period that was programmed (XTS relies on this
-       * to derive the elapsed time across a start/finish pair), see the note
-       * in the header comment.
-       */
-
+      /* Elapsed at cancel, or the complete interval after expiry. */
       counts = priv->last_arr;
     }
 

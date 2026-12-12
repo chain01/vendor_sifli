@@ -4,6 +4,9 @@
 #include <nuttx/arch.h>
 #include <nuttx/mutex.h>
 #include <arch/chip/perf.h>
+#ifdef CONFIG_SF57_TIMER
+#  include <arch/chip/sf57_timer.h>
+#endif
 #include <errno.h>
 #include "arm_internal.h"
 #include "sf57_regs.h"
@@ -161,6 +164,13 @@ static int change_hclk(uint32_t hz)
       return OK;
     }
   irqstate_t flags = enter_critical_section();
+#ifdef CONFIG_SF57_TIMER
+  if (sf57_timer_pclk_busy())
+    {
+      leave_critical_section(flags);
+      return -EBUSY;
+    }
+#endif
   modifyreg32(SF57_RCC_CSR, 3, SF57_SYSCLK_HXT48);
   __asm__ volatile ("dsb sy; isb" ::: "memory");
   /* PCLK1 is <=120 MHz. MPI1/2 and SysTick have independent parents. */

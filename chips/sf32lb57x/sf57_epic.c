@@ -245,6 +245,9 @@ static void set_layer_rect(uintptr_t layer, uintptr_t data, int stride,
 
 static int run_engine(bool use_irq)
 {
+  clock_t start = clock_systime_ticks();
+  const clock_t budget = MSEC2TICK(50);
+
   putreg32(getreg32(EOF_IRQ), EOF_IRQ);
 
   if (use_irq && g_irq_attached)
@@ -257,7 +260,7 @@ static int run_engine(bool use_irq)
       UP_DSB();
       putreg32(1, CMD);
 
-      ret = nxsem_tickwait_uninterruptible(&g_done, MSEC2TICK(50));
+      ret = nxsem_tickwait_uninterruptible(&g_done, budget);
       if (ret < 0)
         {
           putreg32(AUTO_GATE, SETTING);
@@ -273,6 +276,11 @@ static int run_engine(bool use_irq)
       /* Wait for AHB write drain to finish before returning buffer to CPU. */
       while (getreg32(STATUS) != 0)
         {
+          /* An EOF interrupt does not guarantee AHB has drained. */
+          if ((clock_t)(clock_systime_ticks() - start) >= budget)
+            {
+              return -ETIMEDOUT;
+            }
         }
 
       UP_DSB();
@@ -283,7 +291,6 @@ static int run_engine(bool use_irq)
   UP_DSB();
   putreg32(1, CMD);
 
-  clock_t start = clock_systime_ticks();
   for (;;)
     {
       for (unsigned int i = 0; i < 64; i++)
@@ -301,7 +308,7 @@ static int run_engine(bool use_irq)
             }
         }
 
-      if ((clock_t)(clock_systime_ticks() - start) >= MSEC2TICK(50))
+      if ((clock_t)(clock_systime_ticks() - start) >= budget)
         {
           return -ETIMEDOUT;
         }

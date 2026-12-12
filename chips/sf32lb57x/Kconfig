@@ -21,7 +21,6 @@ config ARCH_CHIP_SF32LB57X
 	select ARMV8M_HAVE_DCACHE
 	select ARCH_HAVE_RNG
 	select ARCH_HAVE_SDIO if MMCSD
-	select ARCH_HAVE_SDIO_PREFLIGHT if SF57_SDCARD
 	select ARCH_HAVE_RESET
 	select ARCH_SETJMP_H
 	select ARCH_HAVE_SETJMP
@@ -41,9 +40,19 @@ if ARCH_CHIP_SF32LB57X
 # ---------------------------------------------------------------------------
 menu "SF32LB57x Clock, Memory and Cache"
 
+config SF57_NOR
+	bool "On-board XIP NOR data partition"
+	depends on MTD
+	default y
+	help
+		Expose the NOR data partition via MTD. Programming a page or
+		erasing a 4 KiB sector masks interrupts while XIP is unavailable.
+		Measure the maximum latency for real-time peripheral workloads.
+		Bus clock changes also require this NOR driver.
+
 config SF57_CPUFREQ
 	bool "HCPU dynamic frequency control (CPUFreq)"
-	depends on DEVFREQ && !CPUFREQ_DEFAULT_GOV_NULL && MTD
+	depends on DEVFREQ && !CPUFREQ_DEFAULT_GOV_NULL && SF57_NOR
 	---help---
 		Keep system time on the 48 MHz crystal and run external memory on
 		DLL2 independently of the HCPU frequency selected via CPUFreq.
@@ -90,7 +99,7 @@ config SF57_PSRAM_FULL_TEST
 
 config SF57_NOR_READCACHE
 	bool "Enable D-cache line fills for memory-mapped NOR"
-	depends on ARM_MPU && ARMV8M_DCACHE && MTD
+	depends on ARM_MPU && ARMV8M_DCACHE && SF57_NOR
 	default n
 	---help---
 		Cache CPU reads of memory-mapped NOR data (including LittleFS).
@@ -116,6 +125,7 @@ config SF57_USART1
 if SF57_USART1
 
 config SF57_USART1_USE_FREEIO
+	depends on !SF57_BOARD_EPD
 	bool "Route USART1 TX/RX via FreeIO matrix (instead of fixed PA18/PA19)"
 	default n
 	---help---
@@ -149,6 +159,7 @@ config SF57_USART1_CTS_PIN
 endif # SF57_USART1
 
 config SF57_USART2
+	depends on !SF57_BOARD_EPD
 	bool "USART2"
 	default n
 	select USART2_SERIALDRIVER
@@ -182,6 +193,7 @@ config SF57_USART2_CTS_PIN
 endif # SF57_USART2
 
 config SF57_USART3
+	depends on !SF57_BOARD_EPD
 	bool "USART3"
 	default n
 	select USART3_SERIALDRIVER
@@ -221,6 +233,7 @@ menu "I2C Master Interfaces"
 
 config SF57_I2C
 	bool
+	select ARCH_HAVE_I2CRESET
 	default n
 
 config SF57_I2C1
@@ -235,11 +248,15 @@ if SF57_I2C1
 
 config SF57_I2C1_SCL_PIN
 	int "I2C1 SCL PA pin (FreeIO)"
+	default 20 if SF57_BOARD_EPD
+	range 20 20 if SF57_BOARD_EPD
 	default 22
 	range 0 57
 
 config SF57_I2C1_SDA_PIN
 	int "I2C1 SDA PA pin (FreeIO)"
+	default 21 if SF57_BOARD_EPD
+	range 21 21 if SF57_BOARD_EPD
 	default 23
 	range 0 57
 
@@ -247,6 +264,14 @@ config SF57_I2C1_FREQ
 	int "I2C1 default bus frequency (Hz)"
 	default 100000
 	range 50000 400000
+
+config SF57_I2C1_DNF
+	int "I2C1 digital noise filter (48 MHz clock cycles)"
+	default 0
+	range 0 7
+	---help---
+		Filter short pulses on the shared ribbon and IO expander bus.
+		A value of zero retains the reset setting.
 
 endif # SF57_I2C1
 
@@ -262,11 +287,15 @@ if SF57_I2C2
 
 config SF57_I2C2_SCL_PIN
 	int "I2C2 SCL PA pin (FreeIO)"
+	default 4 if SF57_BOARD_EPD
+	range 4 4 if SF57_BOARD_EPD
 	default 24
 	range 0 57
 
 config SF57_I2C2_SDA_PIN
 	int "I2C2 SDA PA pin (FreeIO)"
+	default 3 if SF57_BOARD_EPD
+	range 3 3 if SF57_BOARD_EPD
 	default 25
 	range 0 57
 
@@ -278,6 +307,7 @@ config SF57_I2C2_FREQ
 endif # SF57_I2C2
 
 config SF57_I2C3
+	depends on !SF57_BOARD_EPD
 	bool "I2C3"
 	default n
 	select SF57_I2C
@@ -305,6 +335,7 @@ config SF57_I2C3_FREQ
 endif # SF57_I2C3
 
 config SF57_I2C4
+	depends on !SF57_BOARD_EPD
 	bool "I2C4"
 	default n
 	select SF57_I2C
@@ -341,6 +372,7 @@ config SF57_EPIC
 		draw unit.
 
 config SF57_LCDC
+	depends on !SF57_BOARD_EPD
 	bool "LCDC1 QSPI display controller"
 	default n
 
@@ -352,6 +384,7 @@ config SF57_SPI
 	default n
 
 config SF57_SPI1
+	depends on !SF57_BOARD_EPD
 	bool "SPI1"
 	default n
 	select SF57_SPI
@@ -390,6 +423,7 @@ config SF57_SPI1_DMA
 endif # SF57_SPI1
 
 config SF57_SPI2
+	depends on !SF57_BOARD_EPD
 	bool "SPI2"
 	default n
 	select SF57_SPI
@@ -452,35 +486,70 @@ endmenu # GPIO and DMA
 menu "Storage and Connectivity (SDMMC / USB)"
 
 config SF57_SDCARD
-	bool "SDMMC1 (TF / SD card slot)"
+	bool "On-board TF / SD card slot"
 	depends on MMCSD
-	depends on SCHED_HPWORK
+	depends on SCHED_HPWORK && SCHED_LPWORK
+	depends on MMCSD_MULTIBLOCK_LIMIT >= 1 && MMCSD_MULTIBLOCK_LIMIT <= 64
+	depends on SF57_BOARD_EPD || MMCSD_MULTIBLOCK_LIMIT <= 32
+	select SF57_GPDMA if MMCSD_MULTIBLOCK_LIMIT > 1
+	select SF57_I2C1 if !SF57_BOARD_EPD
+	select SF57_AW9523 if !SF57_BOARD_EPD
 	select MMCSD_SDIO
 	select SDIO_BLOCKSETUP
 	default n
 	---help---
-		Enable SDMMC1 SDIO controller (0x50045000, IRQ 79) for TF card slot.
+		Single blocks use PIO. A limit above one adds DMA for contiguous
+		blocks, with a private buffer of 512 bytes per block.
+		The maximum is 32 blocks on LCD, 64 on EPD.
+		LCD J6 uses SDMMC1 in 1-bit mode with AW9523 card detect.
+		EPD J1 uses SDMMC2 with four data lines, PA51 card detect and
+		PA52 power control.
 
 if SF57_SDCARD
 
+config SF57_SDCARD_FREQ
+	int "TF normal-speed clock ceiling (Hz)"
+	range 1000000 24000000
+	default 12000000
+	---help---
+		Identification uses at most 400 kHz. The controller divides HCLK
+		up to the requested ceiling without requiring SD high-speed mode.
+
+config SF57_SDCARD_HIGHSPEED
+	bool "Negotiate 48 MHz SD High Speed on EPD J1"
+	depends on SF57_BOARD_EPD && !SDIO_WIDTH_D1_ONLY
+	depends on MMCSD_MULTIBLOCK_LIMIT > 1
+	select MMCSD_SD_HIGHSPEED
+	help
+		Start at the normal transfer clock. Request 48 MHz only
+		after SD CMD6 confirms group 1 function 1 on the 4-bit bus.
+		Keep 3.3 V signaling and the normal clock for legacy cards.
+
 config SF57_SDCARD_CLK_PIN
-	int "SD1 clock PA pin"
+	int "TF clock PA pin"
+	default 47 if SF57_BOARD_EPD
+	range 47 47 if SF57_BOARD_EPD
 	default 8
 	range 0 57
 
 config SF57_SDCARD_CMD_PIN
-	int "SD1 command PA pin"
+	int "TF command PA pin"
+	default 48 if SF57_BOARD_EPD
+	range 48 48 if SF57_BOARD_EPD
 	default 9
 	range 0 57
 
 config SF57_SDCARD_D0_PIN
-	int "SD1 data0 PA pin"
+	int "TF data0 PA pin"
+	default 49 if SF57_BOARD_EPD
+	range 49 49 if SF57_BOARD_EPD
 	default 10
 	range 0 57
 
 endif # SF57_SDCARD
 
 config SF57_SDMMC2
+	depends on !SF57_BOARD_EPD
 	bool "SDMMC2 (SDIO host transport)"
 	select SF57_GPDMA
 	default n
@@ -500,17 +569,14 @@ endmenu # Storage and Connectivity
 # --- Timers, Watchdog, RTC & Crypto ---
 menu "Timers, Watchdog, RTC and Security"
 
+# These are mandatory providers when the corresponding API is enabled.
 config SF57_RTC
-	bool "Hardware RTC (AON domain)"
-	default y if RTC
-	depends on RTC
-	---help---
-		Enable SF32LB57 RTC lower-half driver (0x500cb000).
+	def_bool RTC && !RTC_EXTERNAL
 
 config SF57_ONESHOT
 	bool "LPTIM1 hardware oneshot timer"
 	default y if ONESHOT
-	depends on ONESHOT
+	depends on ONESHOT && !ONESHOT_COUNT
 	---help---
 		Enable calibrated LPTIM1 hardware oneshot timer (/dev/oneshot).
 
@@ -521,6 +587,14 @@ config SF57_WDT
 	---help---
 		Register SF32LB57 IWDT (0x500cc000) as /dev/watchdog0.
 
+config SF57_WDT1
+	bool "HPSYS WDT1 (/dev/watchdog1)"
+	depends on WATCHDOG && !WATCHDOG_AUTOMONITOR
+	help
+		Expose the high-performance domain watchdog separately from
+		IWDT. Leave it disabled if ACPU firmware owns the watchdog.
+		Use IWDT for whole-chip reset.
+
 config SF57_TRNG
 	bool "Hardware TRNG (/dev/random, /dev/urandom)"
 	depends on ARCH_HAVE_RNG
@@ -529,13 +603,37 @@ config SF57_TRNG
 		Register SF32LB57 TRNG (0x5000f000) as hardware entropy provider.
 
 config SF57_AES
-	bool "Hardware AES accelerator (128/192/256 ECB/CBC/CTR)"
-	default y if CRYPTO
-	depends on CRYPTO
-	---help---
-		Enable SF32LB57 hardware AES accelerator (0x5000d000) via /dev/crypto.
+	def_bool CRYPTO_AES
 
 endmenu # Timers, Watchdog, RTC and Security
+
+config SF57_GPADC
+	bool "GPADC analog inputs (/dev/adc0)"
+	depends on ADC
+	help
+		Sample the selected inputs with ANIOC_TRIGGER. Read one
+		12-bit sample per channel using the NuttX ADC interface.
+
+config SF57_GPADC_CHANMASK
+	hex "GPADC channel mask"
+	depends on SF57_GPADC
+	range 0x1 0xfff
+	default 0x840 if SF57_BOARD_INPUT || SF57_EPD_INPUT
+	default 0x800
+	help
+		Bits 0..10 select PA28..PA38. Only enable analog pads that
+		are free on your board. Check display, SPI and USB pin mux.
+		Channel 6 is shared with the PA34 keys. Bit 11 selects the
+		internal VBAT monitor. Its supply depends on the package.
+
+config SF57_TSEN
+	bool "Experimental die temperature (uORB sensor_temp0)"
+	depends on SENSORS && SCHED_LPWORK
+	help
+		Read a timestamped struct sensor_temp in degrees Celsius
+		from /dev/uorb/sensor_temp0. The sensor measures the die.
+		On tested GYD7N6 boards no fresh DONE was seen even in the
+		vendor example. Reads then fail with ETIMEDOUT.
 
 config SF57_BLUETOOTH
 	bool "On-chip Bluetooth controller (LCPU mailbox HCI)"
@@ -544,6 +642,20 @@ config SF57_BLUETOOTH
 	help
 		Start the LCPU ROM controller and exchange HCI packets on mailbox
 		channel zero. The board must provide the RF antenna route.
+
+config SF57_ACCEL
+	bool "Hardware SHA, SM3, CRC, JPEGD and eZip"
+	help
+		Synchronous SF32LB57 accelerator APIs for trusted buffers.
+		Use the chip header sf57_accel.h. No display or pins required.
+
+config SF57_ACCEL_DIAG
+	bool "Accelerator checks (accelctl)"
+	depends on SF57_ACCEL && BUILTIN && BUILD_FLAT
+
+source "../vendor/sifli/chips/sf32lb57x/Kconfig.timer"
+source "../vendor/sifli/chips/sf32lb57x/Kconfig.acpu"
+source "../vendor/sifli/chips/sf32lb57x/Kconfig.bus"
 
 endmenu # SF32LB57x Peripheral Selection
 

@@ -93,6 +93,12 @@ static int show_status(void)
              bus.width, (unsigned long)bus.clock, bus.vendor, bus.device);
     }
 
+  if (!sf57_aicwifi_ready())
+    {
+      puts("AIC8800 host not initialized");
+      return -ENETDOWN;
+    }
+
   if (connected && sf57_wifi_get_sta_info(&sta) == 0)
     {
       static const char *const fmt_names[] = { "802.11b/g", "802.11n/ac", "802.11ax" };
@@ -116,7 +122,8 @@ static int read_password(char *password, size_t capacity)
   struct termios original;
   struct termios hidden;
   size_t used = 0;
-  int ret = -E2BIG;
+  bool overflow = false;
+  int ret;
 
   if (capacity < 2)
     {
@@ -130,17 +137,20 @@ static int read_password(char *password, size_t capacity)
 
   hidden = original;
   hidden.c_lflag &= ~ECHO;
-  printf("Password: ");
-  fflush(stdout);
-
   ret = tcsetattr(STDIN_FILENO, TCSANOW, &hidden);
   if (ret < 0)
     {
       return -errno;
     }
 
-  ret = -E2BIG;
-  while (used + 1 < capacity)
+  printf("Password: ");
+  fflush(stdout);
+
+  /* Read through the line ending, including for a full-length key.
+   * Never leave a rejected suffix for the shell to interpret.
+   */
+
+  for (;;)
     {
       char byte;
       ssize_t count = read(STDIN_FILENO, &byte, 1);
@@ -152,11 +162,18 @@ static int read_password(char *password, size_t capacity)
 
       if (byte == '\r' || byte == '\n')
         {
-          ret = 0;
+          ret = overflow ? -E2BIG : OK;
           break;
         }
 
-      password[used++] = byte;
+      if (used + 1 < capacity)
+        {
+          password[used++] = byte;
+        }
+      else
+        {
+          overflow = true;
+        }
     }
 
   if (tcsetattr(STDIN_FILENO, TCSANOW, &original) < 0 && ret == 0)
@@ -255,7 +272,7 @@ int main(int argc, FAR char *argv[])
         {
           if (parse_bssid(argv[3], bssid) < 0)
             {
-              printf("Invalid BSSID: %s\n", argv[3]);
+              puts("Invalid BSSID. Enter the Wi-Fi password at the prompt.");
               return 1;
             }
 
@@ -266,6 +283,10 @@ int main(int argc, FAR char *argv[])
       if (ret == 0)
         {
           ret = connect_station(argv[2], password, bssid_ptr);
+        }
+      else
+        {
+          printf("Password input failed (%d)\n", ret);
         }
 
       volatile char *wipe = password;

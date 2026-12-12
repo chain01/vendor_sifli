@@ -1,0 +1,8 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+.section .rodata.sf57_acpu,"a",%progbits
+.balign 4
+.global sf57_acpu_begin
+.global sf57_acpu_end
+sf57_acpu_begin:
+.incbin "@image@"
+sf57_acpu_end:

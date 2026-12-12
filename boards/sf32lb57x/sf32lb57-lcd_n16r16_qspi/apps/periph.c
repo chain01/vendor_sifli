@@ -19,6 +19,12 @@
 #include <nuttx/serial/serial.h>
 #include <nuttx/spi/spi_transfer.h>
 #include <nuttx/timers/watchdog.h>
+#ifdef CONFIG_SF57_ONESHOT
+#  include <nuttx/timers/oneshot.h>
+#endif
+#if defined(CONFIG_SF57_RTC) && defined(CONFIG_RTC_DRIVER)
+#  include <nuttx/timers/rtc.h>
+#endif
 #include <poll.h>
 #include <stdio.h>
 #include <string.h>
@@ -26,7 +32,8 @@
 #include <termios.h>
 #include <unistd.h>
 
-#define AW_ADDR 0x59
+#include <arch/board/board.h>
+#define AW_ADDR SF57_AW9523_ADDR
 #define LED_MASK 0x0e
 
 static int i2c_op(int fd, struct i2c_msg_s *m, unsigned n) {
@@ -300,6 +307,7 @@ static int check_spi(bool internal) {
   return ret;
 }
 
+#ifdef CONFIG_SF57_USART1
 static int uart_pin_mux(unsigned pin, unsigned function) {
   if (function == 0) {
     uintptr_t reg = 0x50003000u + 4u * (26u + pin);
@@ -384,6 +392,65 @@ done:
   return ret;
 }
 
+#endif
+
+#ifdef CONFIG_SF57_ONESHOT
+static int test_oneshot(void) {
+  struct oneshot_start_s start = {0};
+  struct timespec elapsed = {0};
+  struct timespec left = {0};
+  struct timespec idle = {0};
+  int fd = open("/dev/oneshot", O_RDONLY);
+  if (fd < 0) return -errno;
+
+  start.ts.tv_sec = 1;
+  start.event.sigev_notify = SIGEV_NONE;
+  int ret = ioctl(fd, OSIOC_START, (unsigned long)&start);
+  if (ret == 0) {
+    usleep(400000);
+    ret = ioctl(fd, OSIOC_CURRENT, (unsigned long)&elapsed);
+    if (ret == 0) ret = ioctl(fd, OSIOC_CANCEL, (unsigned long)&left);
+    if (ret == 0) ret = ioctl(fd, OSIOC_CANCEL, (unsigned long)&idle);
+  }
+  if (ret < 0) {
+    ret = -errno;
+    ioctl(fd, OSIOC_CANCEL, (unsigned long)&idle);
+  } else {
+    long used = elapsed.tv_sec * 1000L + elapsed.tv_nsec / 1000000L;
+    long remain = left.tv_sec * 1000L + left.tv_nsec / 1000000L;
+    printf("oneshot elapsed=%ld remaining=%ld idle=%ld ms\n",
+           used, remain, idle.tv_sec * 1000L + idle.tv_nsec / 1000000L);
+    if (used < 300 || used > 550 || remain < 400 || remain > 700 ||
+        used + remain < 960 || used + remain > 1001 ||
+        idle.tv_sec || idle.tv_nsec) ret = -EIO;
+  }
+  close(fd);
+  return ret;
+}
+#endif
+
+#if defined(CONFIG_SF57_RTC) && defined(CONFIG_RTC_DRIVER)
+static int test_rtc(void) {
+  struct rtc_time t = {0};
+  int fd = open("/dev/rtc0", O_RDONLY);
+  if (fd < 0) return -errno;
+  int ret = ioctl(fd, RTC_RD_TIME, (unsigned long)&t);
+  if (ret == 0) {
+    int sec = t.tm_sec;
+    usleep(1200000);
+    ret = ioctl(fd, RTC_RD_TIME, (unsigned long)&t);
+    if (ret == 0) {
+      int delta = (t.tm_sec - sec + 60) % 60;
+      printf("RTC seconds advanced=%d start=%d stop=%d\n",
+             delta, sec, t.tm_sec);
+      if (delta < 1 || delta > 2) ret = -EIO;
+    } else ret = -errno;
+  } else ret = -errno;
+  close(fd);
+  return ret;
+}
+#endif
+
 static int rng_test(void) {
   uint8_t bytes[64];
   uint32_t words[8];
@@ -436,86 +503,102 @@ static int rng_test(void) {
 
 #ifdef CONFIG_SF57_WDT
 static int wdt_test(void) {
-  struct watchdog_status_s status;
-  const char *stage = "open";
-  int fd = open("/dev/watchdog0", O_RDWR);
+  struct watchdog_status_s orig;
+  struct watchdog_status_s before;
+  struct watchdog_status_s active;
+  struct watchdog_status_s stopped;
+  const char *stage = "status-initial";
+  int fd = open(CONFIG_WATCHDOG_DEVPATH, O_RDWR);
+  int ret = 0;
   if (fd < 0)
     return -errno;
 
+  /* A second open does not grant exclusive ownership. Never change
+   * the timeout of an already-running system watchdog. */
+  if (ioctl(fd, WDIOC_GETSTATUS, (unsigned long)(uintptr_t)&orig) < 0) {
+    ret = -errno;
+    goto done;
+  }
+  if (orig.flags & WDFLAGS_ACTIVE) {
+    ret = -EBUSY;
+    goto done;
+  }
+
   stage = "settimeout";
-  int ret = ioctl(fd, WDIOC_SETTIMEOUT, 1000);
-  if (ret < 0) {
+  if (ioctl(fd, WDIOC_SETTIMEOUT, 1000) < 0) {
     ret = -errno;
     goto done;
   }
   stage = "status-before-start";
-  ret = ioctl(fd, WDIOC_GETSTATUS, (unsigned long)(uintptr_t)&status);
-  if (ret < 0) {
+  if (ioctl(fd, WDIOC_GETSTATUS, (unsigned long)(uintptr_t)&before) < 0) {
     ret = -errno;
+    goto restore;
+  }
+  if (before.flags & WDFLAGS_ACTIVE) {
+    ret = -EBUSY;
     goto done;
   }
-  printf("WDT pre-start flags=%08lx timeout=%lu left=%lu\n",
-         (unsigned long)status.flags, (unsigned long)status.timeout,
-         (unsigned long)status.timeleft);
-  if (status.timeout != 1000 || (status.flags & WDFLAGS_ACTIVE) != 0) {
+  if (before.timeout != 1000) {
     ret = -EIO;
-    goto done;
+    goto restore;
   }
 
+  /* Even a failed START can leave the hardware running. close() does
+   * not stop it. Keep console I/O outside the armed interval. */
   stage = "start";
-  ret = ioctl(fd, WDIOC_START, 0);
-  if (ret < 0) {
+  if (ioctl(fd, WDIOC_START, 0) < 0) {
     ret = -errno;
-    printf(
-        "WDT regs CR=%08lx CCR=%08lx CVR0=%08lx CVR1=%08lx SR=%08lx WP=%08lx\n",
-        (unsigned long)*(volatile uint32_t *)0x50094008u,
-        (unsigned long)*(volatile uint32_t *)0x5009400cu,
-        (unsigned long)*(volatile uint32_t *)0x50094000u,
-        (unsigned long)*(volatile uint32_t *)0x50094004u,
-        (unsigned long)*(volatile uint32_t *)0x50094014u,
-        (unsigned long)*(volatile uint32_t *)0x50094018u);
-    goto done;
+    goto stop;
   }
   stage = "keepalive";
-  ret = ioctl(fd, WDIOC_KEEPALIVE, 0);
-  if (ret < 0) {
+  if (ioctl(fd, WDIOC_KEEPALIVE, 0) < 0) {
     ret = -errno;
-    goto done;
+    goto stop;
   }
   stage = "status-after-start";
-  ret = ioctl(fd, WDIOC_GETSTATUS, (unsigned long)(uintptr_t)&status);
-  if (ret < 0) {
+  if (ioctl(fd, WDIOC_GETSTATUS, (unsigned long)(uintptr_t)&active) < 0) {
     ret = -errno;
-    goto done;
+  } else if (!(active.flags & WDFLAGS_ACTIVE)) {
+    ret = -EIO;
   }
-  printf("WDT active flags=%08lx timeout=%lu left=%lu\n",
-         (unsigned long)status.flags, (unsigned long)status.timeout,
-         (unsigned long)status.timeleft);
-  if ((status.flags & WDFLAGS_ACTIVE) == 0) {
+
+stop:
+  if (ioctl(fd, WDIOC_STOP, 0) < 0) {
+    stage = "stop";
+    ret = -errno;
+    /* Do not change the timeout if a second stop attempt fails. */
+    if (ioctl(fd, WDIOC_STOP, 0) < 0)
+      goto done;
+  }
+  if (ioctl(fd, WDIOC_GETSTATUS, (unsigned long)(uintptr_t)&stopped) < 0) {
+    stage = "status-after-stop";
+    ret = -errno;
+    goto restore;
+  }
+  if ((stopped.flags & WDFLAGS_ACTIVE) || stopped.timeleft) {
+    stage = "status-after-stop";
     ret = -EIO;
     goto done;
   }
 
-  stage = "stop";
-  ret = ioctl(fd, WDIOC_STOP, 0);
-  if (ret < 0) {
+restore:
+  if (ioctl(fd, WDIOC_SETTIMEOUT, orig.timeout) < 0) {
+    stage = "restore";
     ret = -errno;
-    goto done;
   }
-  stage = "status-after-stop";
-  ret = ioctl(fd, WDIOC_GETSTATUS, (unsigned long)(uintptr_t)&status);
-  if (ret < 0) {
-    ret = -errno;
+  if (ret < 0)
     goto done;
-  }
+  printf("WDT pre-start flags=%08lx timeout=%lu left=%lu\n",
+         (unsigned long)before.flags, (unsigned long)before.timeout,
+         (unsigned long)before.timeleft);
+  printf("WDT active flags=%08lx timeout=%lu left=%lu\n",
+         (unsigned long)active.flags, (unsigned long)active.timeout,
+         (unsigned long)active.timeleft);
   printf("WDT stopped flags=%08lx timeout=%lu left=%lu\n",
-         (unsigned long)status.flags, (unsigned long)status.timeout,
-         (unsigned long)status.timeleft);
-  if ((status.flags & WDFLAGS_ACTIVE) != 0)
-    ret = -EIO;
-  if (ret == 0)
-    printf("WDT PASS timeout=%lu active-after-stop=%u\n",
-           (unsigned long)status.timeout, (status.flags & WDFLAGS_ACTIVE) != 0);
+         (unsigned long)stopped.flags, (unsigned long)stopped.timeout,
+         (unsigned long)stopped.timeleft);
+  printf("WDT PASS timeout=%lu active-after-stop=%u\n",
+         (unsigned long)stopped.timeout, (stopped.flags & WDFLAGS_ACTIVE) != 0);
 
 done:
   if (ret < 0)
@@ -839,12 +922,27 @@ int main(int argc, char **argv) {
 #endif
   if (argc != 2)
     goto usage;
+#if defined(CONFIG_SF57_NOR) && defined(CONFIG_SF57_CPUFREQ)
+  if (!strcmp(argv[1], "nor-timing")) {
+    struct sf57_nor_stats_s s;
+    ret = sf57_nor_stats(&s);
+    if (ret == 0)
+      printf("NOR masked erase=%lu max_us=%lu program=%lu max_us=%lu\n",
+             (unsigned long)s.erases, (unsigned long)s.erase_us,
+             (unsigned long)s.programs, (unsigned long)s.program_us);
+    return ret < 0;
+  }
+#endif
   if (!strcmp(argv[1], "blank-check")) {
+#ifdef CONFIG_SF57_NOR
     bool blank = false;
     ret = sf57_nor_is_blank(&blank);
     if (ret == 0)
       printf("NOR data %s\n",
              blank ? "blank and safe to format" : "nonblank and preserve");
+#else
+    ret = -ENOTSUP;
+#endif
   } else if (!strcmp(argv[1], "gpio") || !strcmp(argv[1], "key")) {
     ret = check_gpio(!strcmp(argv[1], "key"));
     if (ret == -ENOTSUP) {
@@ -856,10 +954,20 @@ int main(int argc, char **argv) {
     ret = check_spi(false);
   else if (!strcmp(argv[1], "spi-internal"))
     ret = check_spi(true);
+#ifdef CONFIG_SF57_USART1
   else if (!strcmp(argv[1], "uart-flow"))
     ret = uart_flow_test();
+#endif
   else if (!strcmp(argv[1], "termios"))
     ret = uart_termios_test();
+#ifdef CONFIG_SF57_ONESHOT
+  else if (!strcmp(argv[1], "oneshot"))
+    ret = test_oneshot();
+#endif
+#if defined(CONFIG_SF57_RTC) && defined(CONFIG_RTC_DRIVER)
+  else if (!strcmp(argv[1], "rtc"))
+    ret = test_rtc();
+#endif
   else if (!strcmp(argv[1], "rng"))
     ret = rng_test();
 #ifdef CONFIG_SF57_WDT
@@ -895,8 +1003,25 @@ usage:
   puts("       periph wifi probe|status|test");
 #endif
   puts("usage: periph "
-       "gpio|key|spi|spi-internal|i2c|leds|blank-check|uart-flow|termios|rng|"
-       "wdt"
+       "gpio|key|spi|spi-internal|i2c|leds|termios|rng"
+#ifdef CONFIG_SF57_NOR
+       "|blank-check"
+#  ifdef CONFIG_SF57_CPUFREQ
+       "|nor-timing"
+#  endif
+#endif
+#ifdef CONFIG_SF57_USART1
+       "|uart-flow"
+#endif
+#ifdef CONFIG_SF57_WDT
+       "|wdt"
+#endif
+#ifdef CONFIG_SF57_ONESHOT
+       "|oneshot"
+#endif
+#if defined(CONFIG_SF57_RTC) && defined(CONFIG_RTC_DRIVER)
+       "|rtc"
+#endif
 #ifdef CONFIG_SF57_SDCARD
        "|sdio"
 #endif

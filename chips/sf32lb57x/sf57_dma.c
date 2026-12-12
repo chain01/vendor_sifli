@@ -19,6 +19,9 @@
 #include <nuttx/irq.h>
 #include <nuttx/mutex.h>
 #include <nuttx/spinlock.h>
+#ifdef CONFIG_SF57_UART_DMA
+#  include <arch/chip/sf57_bus.h>
+#endif
 
 #include "arm_internal.h"
 #include "sf57_regs.h"
@@ -36,9 +39,12 @@
 #define SF57_DMAC_CHANNELS 8u
 #define SF57_DMAC_CHANNEL_FLAGS(channel) (0x0fu << ((channel)*4u))
 #define SF57_DMAC_TC_FLAG(channel) (1u << ((channel)*4u + 1u))
+#define SF57_DMAC_HT_FLAG(channel) (1u << ((channel)*4u + 2u))
 #define SF57_DMAC_TE_FLAG(channel) (1u << ((channel)*4u + 3u))
 #define SF57_DMAC_CCR_ENABLE (1u << 0)
 #define SF57_DMAC_CCR_TCIE (1u << 1)
+#define SF57_DMAC_CCR_HTIE (1u << 2)
+#define SF57_DMAC_CCR_CIRC (1u << 5)
 #define SF57_DMAC_CCR_TEIE (1u << 3)
 #define SF57_DMAC_CCR_DIR (1u << 4)
 #define SF57_DMAC_CCR_PINC (1u << 6)
@@ -64,6 +70,8 @@ struct sf57_dma_channel_s {
   bool configured;
   bool active;
   bool available;
+  bool cyclic;
+  bool second_half;
 };
 
 struct sf57_dma_s {
@@ -128,9 +136,29 @@ static int sf57_dma_irq(int irq, FAR void *context, FAR void *arg) {
   (void)irq;
   (void)context;
 
-  if ((status & (SF57_DMAC_TC_FLAG(channel->index) |
-                 SF57_DMAC_TE_FLAG(channel->index))) == 0)
+  uint32_t half = SF57_DMAC_HT_FLAG(channel->index);
+  uint32_t full = SF57_DMAC_TC_FLAG(channel->index);
+  uint32_t error = SF57_DMAC_TE_FLAG(channel->index);
+
+  if (!(status & (full | error | (channel->cyclic ? half : 0))))
     {
+      return OK;
+    }
+
+  /* Half and full interrupts alternate in circular mode. A coalesced
+   * pair means that DMA has already wrapped over a period. Report the
+   * loss instead of returning a buffer currently owned by hardware.
+   */
+
+  if (channel->cyclic && channel->active &&
+      (status & (half | full | error)) ==
+      (channel->second_half ? full : half) &&
+      !(channel_status & (SF57_DMAC_CSR_BUS_ERROR |
+                          SF57_DMAC_CSR_CONFIG_ERROR)))
+    {
+      putreg32(status & (half | full), SF57_DMAC_IFCR);
+      channel->second_half = !channel->second_half;
+      callback(&channel->chan, callback_arg, channel->transfer_size / 2);
       return OK;
     }
 
@@ -140,7 +168,7 @@ static int sf57_dma_irq(int irq, FAR void *context, FAR void *arg) {
   channel->callback = NULL;
   channel->callback_arg = NULL;
 
-  if ((status & SF57_DMAC_TE_FLAG(channel->index)) != 0 ||
+  if (channel->cyclic || (status & SF57_DMAC_TE_FLAG(channel->index)) != 0 ||
       (channel_status &
        (SF57_DMAC_CSR_BUS_ERROR | SF57_DMAC_CSR_CONFIG_ERROR)) != 0) {
     result = -EIO;
@@ -199,9 +227,9 @@ static int sf57_dma_config(FAR struct dma_chan_s *chan,
   return OK;
 }
 
-static int sf57_dma_start(FAR struct dma_chan_s *chan, dma_callback_t callback,
-                          FAR void *arg, uintptr_t dst, uintptr_t src,
-                          size_t len) {
+static int sf57_dma_arm(FAR struct dma_chan_s *chan, dma_callback_t callback,
+                        FAR void *arg, uintptr_t dst, uintptr_t src,
+                        size_t len, bool cyclic) {
   FAR struct sf57_dma_channel_s *channel =
       (FAR struct sf57_dma_channel_s *)chan;
   FAR const struct dma_config_s *config = &channel->config;
@@ -220,6 +248,11 @@ static int sf57_dma_start(FAR struct dma_chan_s *chan, dma_callback_t callback,
   }
 
   width = config->src_width;
+  if (cyclic && (config->direction == DMA_MEM_TO_MEM ||
+                 len % (2u * width) != 0)) {
+    return -EINVAL;
+  }
+
   if ((src & (width - 1u)) != 0 || (dst & (width - 1u)) != 0 ||
       len % width != 0 || len / width > SF57_DMAC_MAX_ITEMS) {
     return -EINVAL;
@@ -235,6 +268,10 @@ static int sf57_dma_start(FAR struct dma_chan_s *chan, dma_callback_t callback,
           : width == 2 ? 1u
                        : 0u)
          << SF57_DMAC_CCR_MSIZE_SHIFT);
+
+  if (cyclic) {
+    ccr |= SF57_DMAC_CCR_HTIE | SF57_DMAC_CCR_CIRC;
+  }
 
   if (config->direction == DMA_MEM_TO_MEM) {
     peripheral = src;
@@ -293,6 +330,8 @@ static int sf57_dma_start(FAR struct dma_chan_s *chan, dma_callback_t callback,
   putreg32((uint32_t)memory, SF57_DMAC_CM0AR(index));
 
   channel->transfer_size = len;
+  channel->cyclic = cyclic;
+  channel->second_half = false;
   channel->callback = callback;
   channel->callback_arg = arg;
   channel->active = true;
@@ -303,18 +342,21 @@ static int sf57_dma_start(FAR struct dma_chan_s *chan, dma_callback_t callback,
   return OK;
 }
 
+static int sf57_dma_start(FAR struct dma_chan_s *chan, dma_callback_t callback,
+                          FAR void *arg, uintptr_t dst, uintptr_t src,
+                          size_t len) {
+  return sf57_dma_arm(chan, callback, arg, dst, src, len, false);
+}
+
 static int sf57_dma_start_cyclic(FAR struct dma_chan_s *chan,
                                  dma_callback_t callback, FAR void *arg,
                                  uintptr_t dst, uintptr_t src, size_t len,
                                  size_t period_len) {
-  (void)chan;
-  (void)callback;
-  (void)arg;
-  (void)dst;
-  (void)src;
-  (void)len;
-  (void)period_len;
-  return -ENOTSUP;
+  if (period_len == 0 || len < period_len || len - period_len != period_len) {
+    return -ENOTSUP;
+  }
+
+  return sf57_dma_arm(chan, callback, arg, dst, src, len, true);
 }
 
 static int sf57_dma_stop(FAR struct dma_chan_s *chan) {
@@ -379,6 +421,23 @@ static FAR struct dma_chan_s *sf57_dma_get_chan(FAR struct dma_dev_s *dev,
 
   return &channel->chan;
 }
+
+#ifdef CONFIG_SF57_UART_DMA
+/* A synchronous UART ioctl must not block indefinitely behind other
+ * users (e.g. SPI1). Release through the normal DMA_PUT_CHAN path.
+ */
+
+struct dma_chan_s *sf57_dma_try_get(unsigned int index)
+{
+  if (index >= SF57_DMAC_CHANNELS || !g_sf57_dma.channel[index].available)
+    {
+      return NULL;
+    }
+
+  struct sf57_dma_channel_s *channel = &g_sf57_dma.channel[index];
+  return nxmutex_trylock(&channel->mutex) == OK ? &channel->chan : NULL;
+}
+#endif
 
 static void sf57_dma_put_chan(FAR struct dma_dev_s *dev,
                               FAR struct dma_chan_s *chan) {

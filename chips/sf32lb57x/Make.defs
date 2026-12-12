@@ -4,16 +4,14 @@ include armv8-m/Make.defs
 CHIP_ASRCS += sf57_reset.S
 CHIP_CSRCS += sf57_start.c sf57_irq.c sf57_clock.c sf57_pinmux.c
 
-ifneq ($(filter y,$(CONFIG_SF57_USART1) $(CONFIG_SF57_USART2) $(CONFIG_SF57_USART3)),)
 CHIP_CSRCS += sf57_serial.c
-endif
 ifeq ($(CONFIG_ARM_MPU),y)
 CHIP_CSRCS += sf57_mpu.c
 endif
 ifneq ($(CONFIG_MM_REGIONS),1)
 CHIP_CSRCS += sf57_psram.c
 endif
-ifeq ($(CONFIG_MTD),y)
+ifeq ($(CONFIG_SF57_NOR),y)
 CHIP_CSRCS += sf57_nor.c
 endif
 ifeq ($(CONFIG_SF57_EPIC),y)
@@ -21,6 +19,24 @@ CHIP_CSRCS += sf57_epic.c
 endif
 ifeq ($(CONFIG_SF57_LCDC),y)
 CHIP_CSRCS += sf57_lcdc.c
+endif
+ifeq ($(CONFIG_SF57_EPD_DISPLAY),y)
+CHIP_CSRCS += sf57_tcon.c
+endif
+ifeq ($(CONFIG_SF57_ACCEL),y)
+CHIP_CSRCS += sf57_accel.c sf57_decode.c
+endif
+ifeq ($(CONFIG_SF57_TIMER),y)
+CHIP_CSRCS += sf57_timer.c
+endif
+ifeq ($(CONFIG_SF57_TSEN),y)
+CHIP_CSRCS += sf57_tsen.c
+endif
+ifeq ($(CONFIG_SF57_WDT1),y)
+CHIP_CSRCS += sf57_wdt1.c
+endif
+ifneq ($(filter y,$(CONFIG_SF57_GPADC) $(CONFIG_SF57_BOARD_INPUT) $(CONFIG_SF57_EPD_INPUT)),)
+CHIP_CSRCS += sf57_gpadc.c
 endif
 ifeq ($(CONFIG_SF57_GPIO),y)
 CHIP_CSRCS += sf57_gpio.c
@@ -31,7 +47,7 @@ endif
 ifeq ($(CONFIG_SF57_SPI),y)
 CHIP_CSRCS += sf57_spi.c
 endif
-ifneq ($(filter y,$(CONFIG_SF57_RTC) $(CONFIG_RTC)),)
+ifeq ($(CONFIG_SF57_RTC),y)
 CHIP_CSRCS += sf57_rtc.c
 endif
 ifeq ($(CONFIG_SF57_TRNG),y)
@@ -49,13 +65,16 @@ endif
 ifneq ($(filter y,$(CONFIG_SF57_SDMMC2) $(CONFIG_SF57_WIFI)),)
 CHIP_CSRCS += sf57_sdmmc2.c
 endif
-ifneq ($(filter y,$(CONFIG_SF57_AES) $(CONFIG_CRYPTO)),)
+ifeq ($(CONFIG_SF57_AES),y)
 CHIP_CSRCS += sf57_aes.c
 endif
 ifeq ($(CONFIG_SF57_GPDMA),y)
 CHIP_CSRCS += sf57_dma.c
 endif
-ifneq ($(filter y,$(CONFIG_SF57_ONESHOT) $(CONFIG_ONESHOT)),)
+ifeq ($(CONFIG_SF57_EPD_AUDIO),y)
+CHIP_CSRCS += sf57_audio.c sf57_dac.c sf57_pdm.c
+endif
+ifeq ($(CONFIG_SF57_ONESHOT),y)
 CHIP_CSRCS += sf57_oneshot.c
 endif
 ifeq ($(CONFIG_SF57_USBDEV),y)

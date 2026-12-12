@@ -11,9 +11,13 @@ BOARD = Path(__file__).resolve().parents[1]
 HEADER = BOARD / "include/sf57_layout.h"
 IMAGE_COUNT = 14
 
-def limits():
+def limits(board="lcd"):
+    text = HEADER.read_text()
+    if board == "epd":
+        text = text.split("#ifdef CONFIG_SF57_BOARD_EPD", 1)[0]
+        text += HEADER.with_name("sf57_epd_layout.h").read_text()
     return {k: int(v, 16) for k, v in re.findall(
-        r"^#define SF57_(\w+)\s+(0x[0-9a-fA-F]+)$", HEADER.read_text(), re.M)}
+        r"^#define SF57_(\w+)\s+(0x[0-9a-fA-F]+)$", text, re.M)}
 
 def check_image(name, data, run, capacity, ram_first, ram_last):
     if not 8 <= len(data) <= capacity:
@@ -37,9 +41,9 @@ def make_table(layout, loader, app):
     regions = ((l["NOR_BASE"], l["TABLE_SIZE"]),
                (l["CAL_BASE"], l["CAL_SIZE"]),
                (l["BOOT_STORAGE"], l["BOOT_LIMIT"]),
-               (l["APP_BASE"], l["APP_LIMIT"]),
-               (l["FS_BASE"], l["FS_SIZE"]),
-               (l["BENCH_BASE"], l["BENCH_SIZE"]))
+               (l["APP_BASE"], l["APP_LIMIT"]))
+    extra = ("RESOURCE", "WAVE", "FS", "DFU") if "WAVE_BASE" in l else ("FS", "BENCH")
+    regions += tuple((l[key + "_BASE"], l[key + "_SIZE"]) for key in extra)
     previous_end = l["NOR_BASE"]
     for base, size in regions:
         if base < previous_end or base + size > end or (base | size) & 0xfff:
@@ -74,8 +78,9 @@ def main():
     parser.add_argument("loader", type=Path)
     parser.add_argument("app", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--board", choices=("lcd", "epd"), default="lcd")
     args = parser.parse_args()
-    l = limits()
+    l = limits(args.board)
     boot, app = args.loader.read_bytes(), args.app.read_bytes()
     try:
         table = make_table(l, boot, app)

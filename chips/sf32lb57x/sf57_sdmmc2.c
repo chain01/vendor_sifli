@@ -1,12 +1,12 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 
 /****************************************************************************
- * arch/arm/src/sf32lb57x/sf57_wifi.c
+ * arch/arm/src/sf32lb57x/sf57_sdmmc2.c
  *
- * Native SDMMC2 transport for the board's AIC8800D40LN module.
+ * Native SDIO transport for the AIC8800D40LN module.
  *
- * The controller uses PA00..PA05 fixed function 3. AW9523 power controls
- * belong to the board. DMA request 59 paces transfers through DMAC1.
+ * The LCD board routes Wi-Fi to SDMMC2, the EPD board to SDMMC1.
+ * Board code powers the module before probing. DMAC1 paces transfers.
  * Probe, CMD52/53 and bus changes share one mutex. DMA buffers are private
  * and cache-line aligned, so caller buffers may be unaligned.
  ****************************************************************************/
@@ -32,6 +32,7 @@
 #include <nuttx/mutex.h>
 #include <nuttx/signal.h>
 #include <nuttx/spinlock.h>
+#include <arch/chip/irq.h>
 #include <arch/chip/perf.h>
 #include <arch/chip/wifi.h>
 #include <nuttx/mmcsd.h>
@@ -46,31 +47,52 @@
  * Pre-processor Definitions
  ****************************************************************************/
 
-#define SF57_SD2_BASE           0x50046000u
-#define SF57_SD2_IRQ            (16 + 81)
+/* Each pin group is ordered D2, D3, CLK, CMD, D0, D1. Keep the
+ * controller, DAT1 interrupt and both DMA directions on the same bus.
+ */
 
-#define SF57_SD2_SR             (SF57_SD2_BASE + 0x00u)
-#define SF57_SD2_CCR            (SF57_SD2_BASE + 0x04u)
-#define SF57_SD2_CAR            (SF57_SD2_BASE + 0x08u)
-#define SF57_SD2_RIR            (SF57_SD2_BASE + 0x0cu)
-#define SF57_SD2_RAR1           (SF57_SD2_BASE + 0x10u)
-#define SF57_SD2_TOR            (SF57_SD2_BASE + 0x20u)
-#define SF57_SD2_DCR            (SF57_SD2_BASE + 0x24u)
-#define SF57_SD2_DLR            (SF57_SD2_BASE + 0x28u)
-#define SF57_SD2_IER            (SF57_SD2_BASE + 0x2cu)
-#define SF57_SD2_PCR            (SF57_SD2_BASE + 0x34u)
-#define SF57_SD2_CLKCR          (SF57_SD2_BASE + 0x30u)
-#define SF57_SD2_CDR            (SF57_SD2_BASE + 0x3cu)
-#define SF57_SD2_CEATA          (SF57_SD2_BASE + 0x48u)
-#define SF57_SD2_FDLR           (SF57_SD2_BASE + 0x50u)
-#define SF57_SD2_CASR           (SF57_SD2_BASE + 0x5cu)
-#define SF57_SD2_FIFO           (SF57_SD2_BASE + 0x200u)
+#ifdef CONFIG_SF57_BOARD_EPD
+#  define SF57_SD_PORT          1
+#  define SF57_SD_BASE          0x50045000u
+#  define SF57_SD_IRQ           SF57_SDMMC1_IRQ
+#  define SF57_SD_RCC_BIT       SF57_RCC_SDMMC1
+#  define SF57_SD_DRQ           57
+#  define SF57_SD_FIRST         12u
+#  define SF57_SD_FSEL          2u
+#  define SF57_WIFI_WAKE_HOST   11u
+#  define SF57_WIFI_WAKE_PULL   SF57_PULLDOWN
+#else
+#  define SF57_SD_PORT          2
+#  define SF57_SD_BASE          0x50046000u
+#  define SF57_SD_IRQ           SF57_SDMMC2_IRQ
+#  define SF57_SD_RCC_BIT       SF57_RCC_SDMMC2
+#  define SF57_SD_DRQ           59
+#  define SF57_SD_FIRST         0u
+#  define SF57_SD_FSEL          3u
+#  define SF57_WIFI_WAKE_HOST   57u
+#  define SF57_WIFI_WAKE_PULL   0u
+#endif
 
-/* RCC: ENR2/ESR2 bit 5 enables SDMMC2 (SDMMC1 uses bit 4) */
+#define SF57_SD_CLK_PIN         (SF57_SD_FIRST + 2u)
+#define SF57_SD_CMD_PIN         (SF57_SD_FIRST + 3u)
+#define SF57_SD_D1_PIN          (SF57_SD_FIRST + 5u)
 
-#define SF57_SD2_RCC_ENR2       0x5000000cu   /* enable status */
-#define SF57_SD2_RCC_ESR2       0x50000014u   /* enable-set register */
-#define SF57_SD2_RCC_BIT        (1u << 5)
+#define SF57_SD_SR             (SF57_SD_BASE + 0x00u)
+#define SF57_SD_CCR            (SF57_SD_BASE + 0x04u)
+#define SF57_SD_CAR            (SF57_SD_BASE + 0x08u)
+#define SF57_SD_RIR            (SF57_SD_BASE + 0x0cu)
+#define SF57_SD_RAR1           (SF57_SD_BASE + 0x10u)
+#define SF57_SD_TOR            (SF57_SD_BASE + 0x20u)
+#define SF57_SD_DCR            (SF57_SD_BASE + 0x24u)
+#define SF57_SD_DLR            (SF57_SD_BASE + 0x28u)
+#define SF57_SD_IER            (SF57_SD_BASE + 0x2cu)
+#define SF57_SD_PCR            (SF57_SD_BASE + 0x34u)
+#define SF57_SD_CLKCR          (SF57_SD_BASE + 0x30u)
+#define SF57_SD_CDR            (SF57_SD_BASE + 0x3cu)
+#define SF57_SD_CEATA          (SF57_SD_BASE + 0x48u)
+#define SF57_SD_FDLR           (SF57_SD_BASE + 0x50u)
+#define SF57_SD_CASR           (SF57_SD_BASE + 0x5cu)
+#define SF57_SD_FIFO           (SF57_SD_BASE + 0x200u)
 
 #define SF57_SD_SR_ALL          0x3ffffu
 #define SF57_SD_CMD_START       (1u << 0)
@@ -122,7 +144,7 @@ static mutex_t g_wifi_lock = NXMUTEX_INITIALIZER;
 static struct sf57_wifi_info_s g_wifi_info;
 static CODE void (*g_wifi_irq_handler)(FAR void *arg);
 static FAR void *g_wifi_irq_arg;
-static uint8_t  g_sd2_cccr[16];
+static uint8_t g_wifi_cccr[16];
 #define SF57_WIFI_DMA_BUFSIZE   32768u
 
 static uint8_t g_wifi_dma_buffer[SF57_WIFI_DMA_BUFSIZE] aligned_data(32);
@@ -134,39 +156,34 @@ static bool g_wifi_card_irq_enabled;
 static volatile ssize_t g_wifi_dma_result;
 static volatile unsigned int g_wifi_test_interrupts;
 
-static void sd2_host_irq(bool enable);
-static int sd2_enable_irq(bool enable);
-static int sd2_io_write8(uint8_t function, uint32_t addr, uint8_t value);
+static void wifi_host_irq(bool enable);
+static int wifi_enable_irq(bool enable);
+static int wifi_io_write8(uint8_t function, uint32_t addr, uint8_t value);
 
 /****************************************************************************
  * Private Functions
  ****************************************************************************/
 
-static void sd2_clear_status(uint32_t status)
+static void wifi_clear_status(uint32_t status)
 {
-  putreg32(status, SF57_SD2_SR);
+  putreg32(status, SF57_SD_SR);
 }
 
-static void sd2_pins(void)
+static void wifi_pad(unsigned int pin)
 {
-  /* SD2 fixed pin function is 3 (SDK pin table: PA02 -> SD2_CLK, fsel 3).
-   * CLK has no pull, CMD/DAT lines are pulled up.
-   */
+  sf57_pad(pin, SF57_SD_FSEL, pin == SF57_SD_CLK_PIN ? 0 : SF57_PULLUP);
+  modifyreg32(SF57_PIN_PA(pin), 1u << 14, 1u << 13); /* 8 mA */
+}
 
-  sf57_pad(2, 3u, 0);              /* PA02 SD2_CLK */
-  sf57_pad(3, 3u, SF57_PULLUP);    /* PA03 SD2_CMD */
-  sf57_pad(4, 3u, SF57_PULLUP);    /* PA04 SD2_DIO0 */
-  sf57_pad(5, 3u, SF57_PULLUP);    /* PA05 SD2_DIO1 */
-  sf57_pad(0, 3u, SF57_PULLUP);
-  sf57_pad(1, 3u, SF57_PULLUP);
-
-  for (unsigned int pin = 0; pin < 6; pin++)
+static void wifi_pins(void)
+{
+  for (unsigned int pin = SF57_SD_FIRST; pin <= SF57_SD_D1_PIN; pin++)
     {
-      modifyreg32(SF57_PIN_PA(pin), 1u << 14, 1u << 13);
+      wifi_pad(pin);
     }
 }
 
-static void sd2_set_clock(uint32_t hz)
+static void wifi_set_clock(uint32_t hz)
 {
   uint32_t source_hz = sf57_hclk_hz();
   uint32_t divider;
@@ -174,7 +191,7 @@ static void sd2_set_clock(uint32_t hz)
 
   if (hz == 0)
     {
-      modifyreg32(SF57_SD2_CLKCR, 0, SF57_SD_CLK_STOP);
+      modifyreg32(SF57_SD_CLKCR, 0, SF57_SD_CLK_STOP);
       return;
     }
 
@@ -195,10 +212,10 @@ static void sd2_set_clock(uint32_t hz)
     }
 
   divider--;
-  value = getreg32(SF57_SD2_CLKCR) & ~((0x1fffu << 8) | SF57_SD_CLK_STOP);
+  value = getreg32(SF57_SD_CLKCR) & ~((0x1fffu << 8) | SF57_SD_CLK_STOP);
   value |= (divider & 0x1fffu) << 8;
   value |= SF57_SD_CLK_VOID_FIFO;
-  putreg32(value, SF57_SD2_CLKCR);
+  putreg32(value, SF57_SD_CLKCR);
 
   /* Scale hardware data timeout counter (~500 ms at active SD clock). */
 
@@ -210,45 +227,45 @@ static void sd2_set_clock(uint32_t hz)
         timeout = 400000u;
       }
 
-    putreg32(timeout, SF57_SD2_TOR);
+    putreg32(timeout, SF57_SD_TOR);
   }
 }
 
-static void sd2_controller_reset(void)
+static void wifi_controller_reset(void)
 {
-  modifyreg32(SF57_RCC + 0x04u, 0, SF57_SD2_RCC_BIT);
+  modifyreg32(SF57_RCC + 0x04u, 0, SF57_SD_RCC_BIT);
   up_udelay(10);
-  modifyreg32(SF57_RCC + 0x04u, SF57_SD2_RCC_BIT, 0);
-  putreg32(511u << 16, SF57_SD2_DCR);
-  putreg32(0, SF57_SD2_IER);
-  sd2_clear_status(SF57_SD_SR_ALL);
-  putreg32(SF57_SD_FDLR_VALID_EN, SF57_SD2_FDLR);
-  putreg32(400000u, SF57_SD2_TOR);
+  modifyreg32(SF57_RCC + 0x04u, SF57_SD_RCC_BIT, 0);
+  putreg32(511u << 16, SF57_SD_DCR);
+  putreg32(0, SF57_SD_IER);
+  wifi_clear_status(SF57_SD_SR_ALL);
+  putreg32(SF57_SD_FDLR_VALID_EN, SF57_SD_FDLR);
+  putreg32(400000u, SF57_SD_TOR);
 
   /* Disable card detect: the SDIO module is soldered and DAT3 (used as the
    * card-detect signal by default) is idle in 1-bit mode, which makes the
    * controller report "card exit" and hold the command path idle.
    */
 
-  putreg32(0, SF57_SD2_CDR);
+  putreg32(0, SF57_SD_CDR);
 }
 
 /* Send one command and wait for completion; response (if any) in *rsp */
 
-static int sd2_cmd(uint8_t index, uint32_t arg, bool expect_response,
+static int wifi_cmd(uint8_t index, uint32_t arg, bool expect_response,
                    FAR uint32_t *rsp)
 {
   clock_t start;
   uint32_t ccr;
 
-  sd2_clear_status(SF57_SD_COMMAND_FLAGS);
+  wifi_clear_status(SF57_SD_COMMAND_FLAGS);
 
   /* Match the working SiFli SDMMC command path, which leaves CMD in
    * push-pull mode throughout SDIO discovery.
    */
 
-  modifyreg32(SF57_SD2_CDR, SF57_SD_CDR_CMD_OPEN, 0);
-  putreg32(arg, SF57_SD2_CAR);
+  modifyreg32(SF57_SD_CDR, SF57_SD_CDR_CMD_OPEN, 0);
+  putreg32(arg, SF57_SD_CAR);
 
   ccr = SF57_SD_CMD_START | SF57_SD_CMD_TX_ENABLE |
         ((uint32_t)index << SF57_SD_CMD_INDEX_SHIFT);
@@ -257,12 +274,12 @@ static int sd2_cmd(uint8_t index, uint32_t arg, bool expect_response,
       ccr |= SF57_SD_CMD_RESPONSE;
     }
 
-  putreg32(ccr, SF57_SD2_CCR);
+  putreg32(ccr, SF57_SD_CCR);
 
   start = clock_systime_ticks();
   while (true)
     {
-      uint32_t status = getreg32(SF57_SD2_SR);
+      uint32_t status = getreg32(SF57_SD_SR);
 
       if ((status & SF57_SD_CMD_TIMEOUT) != 0)
         {
@@ -277,10 +294,10 @@ static int sd2_cmd(uint8_t index, uint32_t arg, bool expect_response,
       if ((status & (expect_response ? SF57_SD_CMD_DONE : SF57_SD_CMD_SENT))
           != 0)
         {
-          sd2_clear_status(status & SF57_SD_COMMAND_FLAGS);
+          wifi_clear_status(status & SF57_SD_COMMAND_FLAGS);
           if (rsp != NULL)
             {
-              *rsp = getreg32(SF57_SD2_RAR1);
+              *rsp = getreg32(SF57_SD_RAR1);
             }
 
           return OK;
@@ -295,7 +312,7 @@ static int sd2_cmd(uint8_t index, uint32_t arg, bool expect_response,
 
 /* CMD52: read one byte from an SDIO function register */
 
-static int sd2_io_read8(uint8_t function, uint32_t addr, FAR uint8_t *value)
+static int wifi_io_read8(uint8_t function, uint32_t addr, FAR uint8_t *value)
 {
   /* CMD52 read: bit31 = 0 (1 means write), bits30:28 function,
    * bits25:9 register address.
@@ -306,7 +323,7 @@ static int sd2_io_read8(uint8_t function, uint32_t addr, FAR uint8_t *value)
   uint32_t rsp = 0;
   int ret;
 
-  ret = sd2_cmd(52, arg, true, &rsp);
+  ret = wifi_cmd(52, arg, true, &rsp);
   if (ret < 0)
     {
       return ret;
@@ -327,7 +344,7 @@ static int sd2_io_read8(uint8_t function, uint32_t addr, FAR uint8_t *value)
   return OK;
 }
 
-static int sd2_io_read(uint8_t function, uint32_t addr, FAR uint8_t *buf,
+static int wifi_io_read(uint8_t function, uint32_t addr, FAR uint8_t *buf,
                        size_t len)
 {
   size_t i;
@@ -335,7 +352,7 @@ static int sd2_io_read(uint8_t function, uint32_t addr, FAR uint8_t *buf,
 
   for (i = 0; i < len; i++)
     {
-      ret = sd2_io_read8(function, addr + i, &buf[i]);
+      ret = wifi_io_read8(function, addr + i, &buf[i]);
       if (ret < 0)
         {
           return ret;
@@ -345,17 +362,17 @@ static int sd2_io_read(uint8_t function, uint32_t addr, FAR uint8_t *buf,
   return OK;
 }
 
-static void sd2_dump_identity(void)
+static void wifi_dump_identity(void)
 {
-  uint8_t cccr_rev = g_sd2_cccr[SDIO_CCCR_CCCR] & 0x0f;
-  uint8_t sdio_rev = g_sd2_cccr[SDIO_CCCR_CCCR] >> 4;
-  uint8_t sd_spec  = g_sd2_cccr[SDIO_CCCR_SDIO_REV];
-  uint8_t ioen     = g_sd2_cccr[SDIO_CCCR_IOEX];
-  uint8_t bic      = g_sd2_cccr[SDIO_CCCR_BIC];
-  uint8_t caps     = g_sd2_cccr[SDIO_CCCR_CAPAB];
-  uint32_t cis     = (uint32_t)g_sd2_cccr[SDIO_CCCR_CIS_PTR] |
-                     ((uint32_t)g_sd2_cccr[SDIO_CCCR_CIS_PTR + 1] << 8) |
-                     ((uint32_t)g_sd2_cccr[SDIO_CCCR_CIS_PTR + 2] << 16);
+  uint8_t cccr_rev = g_wifi_cccr[SDIO_CCCR_CCCR] & 0x0f;
+  uint8_t sdio_rev = g_wifi_cccr[SDIO_CCCR_CCCR] >> 4;
+  uint8_t sd_spec  = g_wifi_cccr[SDIO_CCCR_SDIO_REV];
+  uint8_t ioen     = g_wifi_cccr[SDIO_CCCR_IOEX];
+  uint8_t bic      = g_wifi_cccr[SDIO_CCCR_BIC];
+  uint8_t caps     = g_wifi_cccr[SDIO_CCCR_CAPAB];
+  uint32_t cis     = (uint32_t)g_wifi_cccr[SDIO_CCCR_CIS_PTR] |
+                     ((uint32_t)g_wifi_cccr[SDIO_CCCR_CIS_PTR + 1] << 8) |
+                     ((uint32_t)g_wifi_cccr[SDIO_CCCR_CIS_PTR + 2] << 16);
 
   syslog(LOG_INFO,
          "SF57 WiFi: SDIO CCCR=%02x rev=%02x sd=%02x ioen=%02x "
@@ -370,18 +387,18 @@ static void sd2_dump_identity(void)
  ****************************************************************************/
 
 /****************************************************************************
- * Name: sd2_probe
+ * Name: wifi_probe
  *
  * Description:
- *   Configure SDMMC2 at 400 kHz and enumerate the SDIO card.
- *   The module must already be powered by sf57_wifi_power().
+ *   Configure the host at 400 kHz and enumerate the SDIO card.
+ *   The module must already be powered by the board.
  *
  * Returned Value:
  *   Zero on success; a negated errno value on failure.
  *
  ****************************************************************************/
 
-static int sd2_probe(void)
+static int wifi_probe(void)
 {
   uint32_t rsp = 0;
   uint32_t rca = 0;
@@ -396,48 +413,48 @@ static int sd2_probe(void)
 
   /* 1. Controller and pads. */
 
-  putreg32(SF57_SD2_RCC_BIT, SF57_SD2_RCC_ESR2);
+  putreg32(SF57_SD_RCC_BIT, SF57_RCC_ESR2);
   up_udelay(100);
 
   syslog(LOG_INFO, "SF57 WiFi: RCC ENR2=%08lx ESR2=%08lx\n",
-         (unsigned long)getreg32(SF57_SD2_RCC_ENR2),
-         (unsigned long)getreg32(SF57_SD2_RCC_ESR2));
+         (unsigned long)getreg32(SF57_RCC_ENR2),
+         (unsigned long)getreg32(SF57_RCC_ESR2));
 
-  sd2_pins();
-  sd2_controller_reset();
-  sd2_set_clock(400000u);
+  wifi_pins();
+  wifi_controller_reset();
+  wifi_set_clock(400000u);
   up_mdelay(10);
 
   /* Sample the module's wake-host and DAT1 input levels for diagnostics. */
 
-  sf57_pad(57, 0u, 0);             /* PA57 -> GPIO input */
-  sf57_pad(5, 0u, 0);              /* PA05 -> GPIO input */
-  syslog(LOG_INFO, "SF57 WiFi: PA57 level=%lu PA05 level=%lu\n",
-         (unsigned long)((getreg32(sf57_bank(57)) & sf57_bit(57)) != 0),
-         (unsigned long)((getreg32(sf57_bank(5)) & sf57_bit(5)) != 0));
+  sf57_pad(SF57_WIFI_WAKE_HOST, 0u, SF57_WIFI_WAKE_PULL);
+  sf57_pad(SF57_SD_D1_PIN, 0u, 0);
+  syslog(LOG_INFO, "SF57 WiFi: PA%02u level=%u PA%02u level=%u\n",
+         SF57_WIFI_WAKE_HOST,
+         !!(getreg32(sf57_bank(SF57_WIFI_WAKE_HOST)) &
+            sf57_bit(SF57_WIFI_WAKE_HOST)),
+         SF57_SD_D1_PIN,
+         !!(getreg32(sf57_bank(SF57_SD_D1_PIN)) & sf57_bit(SF57_SD_D1_PIN)));
 
   /* Power the SD bus: PCR.PWR = 3 (ON), same value the vendor SDIO driver
    * programs (drv_sdio.c: hwp_sdmmc1->PCR = 0x03).
    */
 
-  putreg32(0x03u, SF57_SD2_PCR);
+  putreg32(0x03u, SF57_SD_PCR);
   up_mdelay(2);
 
-  syslog(LOG_INFO, "SF57 WiFi: SD2 PCR=%08lx SR=%08lx "
-         "CLKCR=%08lx CDR=%08lx\n",
-         (unsigned long)getreg32(SF57_SD2_PCR),
-         (unsigned long)getreg32(SF57_SD2_SR),
-         (unsigned long)getreg32(SF57_SD2_CLKCR),
-         (unsigned long)getreg32(SF57_SD2_CDR));
+  syslog(LOG_INFO, "SF57 WiFi: SD%d PCR=%08lx SR=%08lx "
+         "CLKCR=%08lx CDR=%08lx\n", SF57_SD_PORT,
+         (unsigned long)getreg32(SF57_SD_PCR),
+         (unsigned long)getreg32(SF57_SD_SR),
+         (unsigned long)getreg32(SF57_SD_CLKCR),
+         (unsigned long)getreg32(SF57_SD_CDR));
 
-  /* Restore the SD2 function and drive strength of PA05. */
-
-  sf57_pad(5, 3u, SF57_PULLUP);
-  modifyreg32(SF57_PIN_PA(5), 1u << 14, 1u << 13);
+  wifi_pad(SF57_SD_D1_PIN);
 
   /* 2. CMD0: reset the card into the idle state. */
 
-  ret = sd2_cmd(0, 0, false, NULL);
+  ret = wifi_cmd(0, 0, false, NULL);
   syslog(LOG_INFO, "SF57 WiFi: CMD0 -> %d\n", ret);
   if (ret < 0)
     {
@@ -446,22 +463,22 @@ static int sd2_probe(void)
 
   up_mdelay(5);
 
-  putreg32(1u, SF57_SD2_CASR);
+  putreg32(1u, SF57_SD_CASR);
   up_mdelay(1);
   syslog(LOG_INFO, "SF57 WiFi: CASR=%08lx pads CLK=%08lx CMD=%08lx\n",
-         (unsigned long)getreg32(SF57_SD2_CASR),
-         (unsigned long)getreg32(SF57_PIN_PA(2)),
-         (unsigned long)getreg32(SF57_PIN_PA(3)));
+         (unsigned long)getreg32(SF57_SD_CASR),
+         (unsigned long)getreg32(SF57_PIN_PA(SF57_SD_CLK_PIN)),
+         (unsigned long)getreg32(SF57_PIN_PA(SF57_SD_CMD_PIN)));
 
   /* Query the card voltage window before waiting for its power-up bit.
    * CMD5 with argument zero is an inquiry, not a power-up request.
    */
 
-  ret = sd2_cmd(5, 0, true, &rsp);
+  ret = wifi_cmd(5, 0, true, &rsp);
   if (ret < 0)
     {
       syslog(LOG_ERR, "SF57 WiFi: CMD5 inquiry failed %d SR=%08lx\n",
-             ret, (unsigned long)getreg32(SF57_SD2_SR));
+             ret, (unsigned long)getreg32(SF57_SD_SR));
       return ret;
     }
 
@@ -474,7 +491,7 @@ static int sd2_probe(void)
   for (tries = 0; tries < 100; tries++)
     {
       rsp = 0;
-      ret = sd2_cmd(5, ocr, true, &rsp);
+      ret = wifi_cmd(5, ocr, true, &rsp);
       if (ret < 0)
         {
           return ret;
@@ -502,7 +519,7 @@ static int sd2_probe(void)
   /* 4. CMD3: ask for a relative card address. */
 
   rsp = 0;
-  ret = sd2_cmd(3, 0, true, &rsp);
+  ret = wifi_cmd(3, 0, true, &rsp);
   if (ret < 0)
     {
       syslog(LOG_ERR, "SF57 WiFi: CMD3 failed %d\n", ret);
@@ -521,7 +538,7 @@ static int sd2_probe(void)
 
   /* 5. CMD7: select the card. */
 
-  ret = sd2_cmd(7, rca, true, NULL);
+  ret = wifi_cmd(7, rca, true, NULL);
   if (ret < 0)
     {
       syslog(LOG_ERR, "SF57 WiFi: CMD7 failed %d\n", ret);
@@ -532,7 +549,7 @@ static int sd2_probe(void)
 
   /* 6. Read the CCCR identity registers with CMD52. */
 
-  ret = sd2_io_read(0, SDIO_CCCR_CCCR, g_sd2_cccr,
+  ret = wifi_io_read(0, SDIO_CCCR_CCCR, g_wifi_cccr,
                     SDIO_CCCR_CIS_PTR + 3);
   if (ret < 0)
     {
@@ -540,11 +557,11 @@ static int sd2_probe(void)
       return ret;
     }
 
-  sd2_dump_identity();
+  wifi_dump_identity();
 
-  cis = (uint32_t)g_sd2_cccr[9] |
-        ((uint32_t)g_sd2_cccr[10] << 8) |
-        ((uint32_t)g_sd2_cccr[11] << 16);
+  cis = (uint32_t)g_wifi_cccr[9] |
+        ((uint32_t)g_wifi_cccr[10] << 8) |
+        ((uint32_t)g_wifi_cccr[11] << 16);
   if (cis == 0 || cis > 0x1ffff)
     {
       return -EPROTO;
@@ -554,7 +571,7 @@ static int sd2_probe(void)
   offset = 0;
   while (offset < 4096 && cis + offset < 0x1fffe)
     {
-      ret = sd2_io_read8(0, cis + offset, &tuple);
+      ret = wifi_io_read8(0, cis + offset, &tuple);
       if (ret < 0)
         {
           return ret;
@@ -571,7 +588,7 @@ static int sd2_probe(void)
           continue;
         }
 
-      ret = sd2_io_read8(0, cis + offset + 1, &length);
+      ret = wifi_io_read8(0, cis + offset + 1, &length);
       if (ret < 0)
         {
           return ret;
@@ -585,7 +602,7 @@ static int sd2_probe(void)
 
       if (tuple == CISTPL_MANFID && length >= sizeof(manf))
         {
-          ret = sd2_io_read(0, cis + offset + 2, manf, sizeof(manf));
+          ret = wifi_io_read(0, cis + offset + 2, manf, sizeof(manf));
           if (ret < 0)
             {
               return ret;
@@ -613,25 +630,25 @@ static int sd2_probe(void)
    * Restore the card's bus width before publishing the new host state.
    */
 
-  ret = sd2_io_write8(0, SDIO_CCCR_BIC,
-                      g_sd2_cccr[SDIO_CCCR_BIC] & ~3u);
+  ret = wifi_io_write8(0, SDIO_CCCR_BIC,
+                      g_wifi_cccr[SDIO_CCCR_BIC] & ~3u);
   if (ret < 0)
     {
       return ret;
     }
 
-  syslog(LOG_INFO, "SF57 WiFi: SDMMC2 enumeration done\n");
+  syslog(LOG_INFO, "SF57 WiFi: SDMMC%d enumeration done\n", SF57_SD_PORT);
   return OK;
 }
 
-static int sd2_io_write8(uint8_t function, uint32_t addr, uint8_t value)
+static int wifi_io_write8(uint8_t function, uint32_t addr, uint8_t value)
 {
   uint32_t response;
   uint32_t arg = (1u << 31) | ((uint32_t)function << 28) |
                  (addr << 9) | value;
   int ret;
 
-  ret = sd2_cmd(52, arg, true, &response);
+  ret = wifi_cmd(52, arg, true, &response);
   if (ret < 0)
     {
       return ret;
@@ -647,7 +664,7 @@ static int sd2_io_write8(uint8_t function, uint32_t addr, uint8_t value)
   return OK;
 }
 
-static int sd2_set_bus(unsigned int width, uint32_t frequency)
+static int wifi_set_bus(unsigned int width, uint32_t frequency)
 {
   uint8_t original;
   uint8_t check = 0;
@@ -661,39 +678,39 @@ static int sd2_set_bus(unsigned int width, uint32_t frequency)
       return -EINVAL;
     }
 
-  ret = sd2_io_read8(0, SDIO_CCCR_BIC, &original);
+  ret = wifi_io_read8(0, SDIO_CCCR_BIC, &original);
   if (ret < 0)
     {
       return ret;
     }
 
   desired = (original & ~3u) | (width == 4 ? 2u : 0u);
-  ret = sd2_io_write8(0, SDIO_CCCR_BIC, desired);
+  ret = wifi_io_write8(0, SDIO_CCCR_BIC, desired);
   if (ret < 0)
     {
       return ret;
     }
 
-  modifyreg32(SF57_SD2_DCR, 3u << 11, width == 4 ? 1u << 11 : 0);
-  ret = sd2_io_read8(0, SDIO_CCCR_BIC, &check);
+  modifyreg32(SF57_SD_DCR, 3u << 11, width == 4 ? 1u << 11 : 0);
+  ret = wifi_io_read8(0, SDIO_CCCR_BIC, &check);
   if (ret < 0 || (check & 3u) != (desired & 3u))
     {
       syslog(LOG_ERR, "SF57 WiFi: width %u write=%02x read=%02x ret=%d\n",
              width, desired, check, ret);
-      sd2_io_write8(0, SDIO_CCCR_BIC, original);
-      modifyreg32(SF57_SD2_DCR, 3u << 11,
+      wifi_io_write8(0, SDIO_CCCR_BIC, original);
+      modifyreg32(SF57_SD_DCR, 3u << 11,
                   g_wifi_info.width == 4 ? 1u << 11 : 0);
       return ret < 0 ? ret : -EIO;
     }
 
-  sd2_set_clock(target_freq);
+  wifi_set_clock(target_freq);
   g_wifi_info.width = width;
   g_wifi_info.clock = sf57_hclk_hz() /
-    (((getreg32(SF57_SD2_CLKCR) >> 8) & 0x1fffu) + 1);
+    (((getreg32(SF57_SD_CLKCR) >> 8) & 0x1fffu) + 1);
   return OK;
 }
 
-static void sd2_dma_done(FAR struct dma_chan_s *channel,
+static void wifi_dma_done(FAR struct dma_chan_s *channel,
                          FAR void *arg, ssize_t length)
 {
   (void)channel;
@@ -702,7 +719,7 @@ static void sd2_dma_done(FAR struct dma_chan_s *channel,
   nxsem_post(&g_wifi_dma_sem);
 }
 
-static int sd2_transfer(bool write, uint8_t function, uint32_t address,
+static int wifi_transfer(bool write, uint8_t function, uint32_t address,
                          bool increment, FAR uint8_t *buffer, size_t length,
                          unsigned int blocksize)
 {
@@ -712,8 +729,8 @@ static int sd2_transfer(bool write, uint8_t function, uint32_t address,
       .priority = 1,
       .src_width = 4,
       .dst_width = 4,
-      .src_drq = 59,
-      .dst_drq = 59,
+      .src_drq = SF57_SD_DRQ,
+      .dst_drq = SF57_SD_DRQ,
       .src_step = write ? 4 : 0,
       .dst_step = write ? 0 : 4
     };
@@ -744,15 +761,6 @@ static int sd2_transfer(bool write, uint8_t function, uint32_t address,
     }
 
   dma_length = (length + 3) & ~3u;
-  if (!write && g_wifi_irq_handler != NULL)
-    {
-      /* Mask host DAT1 IRQ detection during the 4-bit read phase without
-       * issuing CMD52 traffic to CCCR_IEN. Upper driver rearms after drain.
-       */
-
-      sd2_host_irq(false);
-    }
-
   /* Use caller buffer directly when 32-byte cache-line aligned (zero copy);
    * fall back to internal SRAM staging buffer for short/unaligned transfers.
    */
@@ -836,19 +844,28 @@ static int sd2_transfer(bool write, uint8_t function, uint32_t address,
       dcr |= (1u << 9) | 1u;
     }
 
-  sd2_clear_status(SF57_SD_DATA_ERRORS | SF57_SD_DATA_DONE);
-  putreg32(length - 1, SF57_SD2_DLR);
-  putreg32(dcr, SF57_SD2_DCR);
-  ret = DMA_START(channel, sd2_dma_done, NULL,
-                  write ? SF57_SD2_FIFO : (uintptr_t)dma_buf,
-                  write ? (uintptr_t)dma_buf : SF57_SD2_FIFO,
+  if (!write && g_wifi_irq_handler != NULL)
+    {
+      /* Mask host DAT1 IRQ detection during the 4-bit read phase without
+       * issuing CMD52 traffic to CCCR_IEN. Upper driver rearms after drain.
+       */
+
+      wifi_host_irq(false);
+    }
+
+  wifi_clear_status(SF57_SD_DATA_ERRORS | SF57_SD_DATA_DONE);
+  putreg32(length - 1, SF57_SD_DLR);
+  putreg32(dcr, SF57_SD_DCR);
+  ret = DMA_START(channel, wifi_dma_done, NULL,
+                  write ? SF57_SD_FIFO : (uintptr_t)dma_buf,
+                  write ? (uintptr_t)dma_buf : SF57_SD_FIFO,
                   dma_length);
   if (ret < 0)
     {
       goto stop;
     }
 
-  ret = sd2_cmd(53, arg, true, &response);
+  ret = wifi_cmd(53, arg, true, &response);
   if (ret < 0 || (response & 0xcb00u) != 0)
     {
       ret = ret < 0 ? ret : -EIO;
@@ -857,7 +874,7 @@ static int sd2_transfer(bool write, uint8_t function, uint32_t address,
 
   if (write)
     {
-      modifyreg32(SF57_SD2_DCR, 0, 1u);
+      modifyreg32(SF57_SD_DCR, 0, 1u);
     }
 
   ret = nxsem_tickwait_uninterruptible(&g_wifi_dma_sem, MSEC2TICK(1000));
@@ -874,7 +891,7 @@ static int sd2_transfer(bool write, uint8_t function, uint32_t address,
   start = clock_systime_ticks();
   while (true)
     {
-      uint32_t status = getreg32(SF57_SD2_SR);
+      uint32_t status = getreg32(SF57_SD_SR);
       if (status & SF57_SD_DATA_ERRORS)
         {
           ret = (status & SF57_SD_DATA_TIMEOUT) != 0 ?
@@ -907,8 +924,8 @@ stop:
       syslog(LOG_ERR, "SF57 WiFi: CMD53 %s len=%u ret=%d DMA=%ld "
              "SR=%08lx DCR=%08lx\n", write ? "write" : "read",
              (unsigned int)length, ret, (long)g_wifi_dma_result,
-             (unsigned long)getreg32(SF57_SD2_SR),
-             (unsigned long)getreg32(SF57_SD2_DCR));
+             (unsigned long)getreg32(SF57_SD_SR),
+             (unsigned long)getreg32(SF57_SD_DCR));
     }
   else if (!write)
     {
@@ -920,13 +937,13 @@ stop:
         }
     }
 
-  putreg32(g_wifi_info.width == 4 ? 1u << 11 : 0, SF57_SD2_DCR);
-  sd2_clear_status(SF57_SD_DATA_DONE | SF57_SD_DATA_ERRORS | SF57_SD_STARTBIT_ERROR);
+  putreg32(g_wifi_info.width == 4 ? 1u << 11 : 0, SF57_SD_DCR);
+  wifi_clear_status(SF57_SD_DATA_DONE | SF57_SD_DATA_ERRORS | SF57_SD_STARTBIT_ERROR);
   if (ret < 0)
     {
-      sd2_host_irq(false);
+      wifi_host_irq(false);
       g_wifi_card_irq_enabled = false;
-      sd2_io_write8(0, 0x06, function);
+      wifi_io_write8(0, 0x06, function);
       g_wifi_info.ready = false;
       if (g_wifi_dma_chan != NULL)
         {
@@ -939,9 +956,9 @@ stop:
   return ret;
 }
 
-static int sd2_irq(int irq, FAR void *context, FAR void *arg)
+static int wifi_irq(int irq, FAR void *context, FAR void *arg)
 {
-  uint32_t status = getreg32(SF57_SD2_SR);
+  uint32_t status = getreg32(SF57_SD_SR);
 
   (void)irq;
   (void)context;
@@ -949,8 +966,8 @@ static int sd2_irq(int irq, FAR void *context, FAR void *arg)
 
   if ((status & (1u << 16)) != 0)
     {
-      modifyreg32(SF57_SD2_IER, 1u << 16, 0);
-      putreg32(1u << 16, SF57_SD2_SR);
+      modifyreg32(SF57_SD_IER, 1u << 16, 0);
+      putreg32(1u << 16, SF57_SD_SR);
       if (g_wifi_irq_handler != NULL)
         {
           g_wifi_irq_handler(g_wifi_irq_arg);
@@ -960,31 +977,31 @@ static int sd2_irq(int irq, FAR void *context, FAR void *arg)
   return OK;
 }
 
-static void sd2_host_irq(bool enable)
+static void wifi_host_irq(bool enable)
 {
   irqstate_t flags = enter_critical_section();
-  modifyreg32(SF57_SD2_IER, 1u << 16, 0);
+  modifyreg32(SF57_SD_IER, 1u << 16, 0);
   if (enable)
     {
-      putreg32((1u << 1) | (1u << 2) | (1u << 3), SF57_SD2_CEATA);
-      putreg32(1u << 16, SF57_SD2_SR);
-      modifyreg32(SF57_SD2_IER, 0, 1u << 16);
+      putreg32((1u << 1) | (1u << 2) | (1u << 3), SF57_SD_CEATA);
+      putreg32(1u << 16, SF57_SD_SR);
+      modifyreg32(SF57_SD_IER, 0, 1u << 16);
     }
   else
     {
-      putreg32(0, SF57_SD2_CEATA);
+      putreg32(0, SF57_SD_CEATA);
     }
 
   leave_critical_section(flags);
 }
 
-static int sd2_set_card_irq(bool enable)
+static int wifi_set_card_irq(bool enable)
 {
   uint8_t original;
   uint8_t value;
   int ret;
 
-  ret = sd2_io_read8(0, SDIO_CCCR_IEN, &original);
+  ret = wifi_io_read8(0, SDIO_CCCR_IEN, &original);
   if (ret < 0)
     {
       return ret;
@@ -996,7 +1013,7 @@ static int sd2_set_card_irq(bool enable)
       value &= ~1u;
     }
 
-  ret = sd2_io_write8(0, SDIO_CCCR_IEN, value);
+  ret = wifi_io_write8(0, SDIO_CCCR_IEN, value);
   if (ret == OK)
     {
       g_wifi_card_irq_enabled = enable;
@@ -1005,7 +1022,7 @@ static int sd2_set_card_irq(bool enable)
   return ret;
 }
 
-static int sd2_enable_irq(bool enable)
+static int wifi_enable_irq(bool enable)
 {
   if (enable)
     {
@@ -1016,7 +1033,7 @@ static int sd2_enable_irq(bool enable)
 
       if (!g_wifi_card_irq_enabled)
         {
-          int ret = sd2_set_card_irq(true);
+          int ret = wifi_set_card_irq(true);
           if (ret < 0)
             {
               return ret;
@@ -1024,7 +1041,7 @@ static int sd2_enable_irq(bool enable)
         }
     }
 
-  sd2_host_irq(enable);
+  wifi_host_irq(enable);
   return OK;
 }
 
@@ -1050,16 +1067,16 @@ int sf57_wifi_probe(void)
   g_wifi_card_irq_enabled = false;
   g_wifi_info.width = 1;
   g_wifi_info.clock = 400000;
-  ret = sd2_probe();
+  ret = wifi_probe();
   if (ret == OK)
     {
       g_wifi_info.ready = true;
     }
   else
     {
-      putreg32(0, SF57_SD2_IER);
-      putreg32(0, SF57_SD2_DCR);
-      sd2_set_clock(0);
+      putreg32(0, SF57_SD_IER);
+      putreg32(0, SF57_SD_DCR);
+      wifi_set_clock(0);
     }
 
   nxmutex_unlock(&g_wifi_lock);
@@ -1102,7 +1119,7 @@ int sf57_wifi_readb(uint8_t function, uint32_t address, FAR uint8_t *value)
     }
 
   ret = g_wifi_info.ready ?
-        sd2_io_read8(function, address, value) : -ENODEV;
+        wifi_io_read8(function, address, value) : -ENODEV;
   nxmutex_unlock(&g_wifi_lock);
   return ret;
 }
@@ -1123,7 +1140,7 @@ int sf57_wifi_writeb(uint8_t function, uint32_t address, uint8_t value)
     }
 
   ret = g_wifi_info.ready ?
-        sd2_io_write8(function, address, value) : -ENODEV;
+        wifi_io_write8(function, address, value) : -ENODEV;
   nxmutex_unlock(&g_wifi_lock);
   return ret;
 }
@@ -1139,7 +1156,7 @@ int sf57_wifi_transfer(bool write, uint8_t function, uint32_t address,
     }
 
   ret = g_wifi_info.ready ?
-        sd2_transfer(write, function, address, increment,
+        wifi_transfer(write, function, address, increment,
                      buffer, length, blocksize) : -ENODEV;
   nxmutex_unlock(&g_wifi_lock);
   return ret;
@@ -1153,24 +1170,24 @@ int sf57_wifi_set_bus(unsigned int width, uint32_t frequency)
       return ret;
     }
 
-  ret = g_wifi_info.ready ? sd2_set_bus(width, frequency) : -ENODEV;
+  ret = g_wifi_info.ready ? wifi_set_bus(width, frequency) : -ENODEV;
   nxmutex_unlock(&g_wifi_lock);
   return ret;
 }
 
-static int sd2_attach_irq(CODE void (*handler)(FAR void *arg), FAR void *arg)
+static int wifi_attach_irq(CODE void (*handler)(FAR void *arg), FAR void *arg)
 {
   irqstate_t flags;
   int ret;
 
-  sd2_host_irq(false);
+  wifi_host_irq(false);
   if (handler == NULL && g_wifi_card_irq_enabled && g_wifi_info.ready)
     {
-      sd2_set_card_irq(false);
+      wifi_set_card_irq(false);
     }
 
-  up_disable_irq(SF57_SD2_IRQ);
-  ret = irq_attach(SF57_SD2_IRQ, sd2_irq, NULL);
+  up_disable_irq(SF57_SD_IRQ);
+  ret = irq_attach(SF57_SD_IRQ, wifi_irq, NULL);
   if (ret == OK)
     {
       flags = enter_critical_section();
@@ -1179,7 +1196,7 @@ static int sd2_attach_irq(CODE void (*handler)(FAR void *arg), FAR void *arg)
       leave_critical_section(flags);
       if (handler != NULL)
         {
-          up_enable_irq(SF57_SD2_IRQ);
+          up_enable_irq(SF57_SD_IRQ);
         }
     }
 
@@ -1194,7 +1211,7 @@ int sf57_wifi_attach_irq(CODE void (*handler)(FAR void *arg), FAR void *arg)
       return ret;
     }
 
-  ret = sd2_attach_irq(handler, arg);
+  ret = wifi_attach_irq(handler, arg);
   nxmutex_unlock(&g_wifi_lock);
   return ret;
 }
@@ -1207,12 +1224,12 @@ int sf57_wifi_enable_irq(bool enable)
       return ret;
     }
 
-  ret = g_wifi_info.ready ? sd2_enable_irq(enable) : -ENODEV;
+  ret = g_wifi_info.ready ? wifi_enable_irq(enable) : -ENODEV;
   nxmutex_unlock(&g_wifi_lock);
   return ret;
 }
 
-static uint8_t sd2_crc8(FAR const uint8_t *bytes, size_t length)
+static uint8_t wifi_crc8(FAR const uint8_t *bytes, size_t length)
 {
   uint8_t crc = 0;
 
@@ -1228,7 +1245,7 @@ static uint8_t sd2_crc8(FAR const uint8_t *bytes, size_t length)
   return crc;
 }
 
-static int sd2_bootrom_read(uint32_t address, FAR uint32_t *value)
+static int wifi_bootrom_read(uint32_t address, FAR uint32_t *value)
 {
   uint8_t packet[512];
   uint8_t status;
@@ -1246,7 +1263,7 @@ static int sd2_bootrom_read(uint32_t address, FAR uint32_t *value)
   memset(packet, 0, sizeof(packet));
   packet[0] = 16;
   packet[2] = 0x11;
-  packet[3] = sd2_crc8(packet, 3);
+  packet[3] = wifi_crc8(packet, 3);
   packet[8] = 0;
   packet[9] = 4;
   packet[10] = 1;
@@ -1254,7 +1271,7 @@ static int sd2_bootrom_read(uint32_t address, FAR uint32_t *value)
   packet[14] = 4;
   memcpy(packet + 16, &address, sizeof(address));
 
-  ret = sd2_transfer(true, 1, 0x10, false, packet, sizeof(packet), 512);
+  ret = wifi_transfer(true, 1, 0x10, false, packet, sizeof(packet), 512);
   if (ret < 0)
     {
       return ret;
@@ -1263,7 +1280,7 @@ static int sd2_bootrom_read(uint32_t address, FAR uint32_t *value)
   start = clock_systime_ticks();
   do
     {
-      ret = sd2_io_read8(1, 0x04, &status);
+      ret = wifi_io_read8(1, 0x04, &status);
       if (ret < 0)
         {
           return ret;
@@ -1286,7 +1303,7 @@ static int sd2_bootrom_read(uint32_t address, FAR uint32_t *value)
 
   if (status == 120)
     {
-      ret = sd2_io_read8(1, 0x05, &words);
+      ret = wifi_io_read8(1, 0x05, &words);
       if (ret < 0)
         {
           return ret;
@@ -1305,7 +1322,7 @@ static int sd2_bootrom_read(uint32_t address, FAR uint32_t *value)
     }
 
   memset(packet, 0, sizeof(packet));
-  ret = sd2_transfer(false, 1, 0x0f, false, packet, length,
+  ret = wifi_transfer(false, 1, 0x0f, false, packet, length,
                       status == 120 ? 0 : 512);
   if (ret < 0)
     {
@@ -1336,7 +1353,7 @@ static int sd2_bootrom_read(uint32_t address, FAR uint32_t *value)
   return OK;
 }
 
-static void sd2_test_irq(FAR void *arg)
+static void wifi_test_irq(FAR void *arg)
 {
   (void)arg;
   g_wifi_test_interrupts++;
@@ -1370,10 +1387,10 @@ int sf57_wifi_bus_test(void)
       goto out;
     }
 
-  ret = sd2_io_read8(0, SDIO_CCCR_IOEX, &ioen);
+  ret = wifi_io_read8(0, SDIO_CCCR_IOEX, &ioen);
   if (ret == OK)
     {
-      ret = sd2_io_write8(0, SDIO_CCCR_IOEX, ioen | 2);
+      ret = wifi_io_write8(0, SDIO_CCCR_IOEX, ioen | 2);
     }
 
   if (ret < 0)
@@ -1384,7 +1401,7 @@ int sf57_wifi_bus_test(void)
   start = clock_systime_ticks();
   do
     {
-      ret = sd2_io_read8(0, SDIO_CCCR_IORW, &ready);
+      ret = wifi_io_read8(0, SDIO_CCCR_IORW, &ready);
       if (ret < 0 || (ready & 2) != 0)
         {
           break;
@@ -1400,25 +1417,25 @@ int sf57_wifi_bus_test(void)
       goto out;
     }
 
-  ret = sd2_io_write8(0, 0x110, 0);
+  ret = wifi_io_write8(0, 0x110, 0);
   if (ret == OK)
     {
-      ret = sd2_io_write8(0, 0x111, 2);
+      ret = wifi_io_write8(0, 0x111, 2);
     }
 
   if (ret == OK)
     {
-      ret = sd2_io_write8(0, 0xf2, 0x7f);
+      ret = wifi_io_write8(0, 0xf2, 0x7f);
     }
 
   if (ret == OK)
     {
-      ret = sd2_io_write8(1, 0x07, 1);
+      ret = wifi_io_write8(1, 0x07, 1);
     }
 
   if (ret == OK)
     {
-      ret = sd2_io_write8(1, 0x00, 7);
+      ret = wifi_io_write8(1, 0x00, 7);
     }
 
   if (ret < 0)
@@ -1427,7 +1444,7 @@ int sf57_wifi_bus_test(void)
     }
 
   syslog(LOG_INFO, "SF57 WiFi: CMD52 function 1 enabled, block size 512\n");
-  ret = sd2_attach_irq(sd2_test_irq, NULL);
+  ret = wifi_attach_irq(wifi_test_irq, NULL);
   if (ret < 0)
     {
       goto out;
@@ -1444,7 +1461,7 @@ int sf57_wifi_bus_test(void)
                            mode == 3 ? 24000000 : 48000000;
       uint32_t reference = 0;
 
-      ret = sd2_set_bus(width, frequency);
+      ret = wifi_set_bus(width, frequency);
       if (ret < 0)
         {
           goto out;
@@ -1452,10 +1469,10 @@ int sf57_wifi_bus_test(void)
 
       for (unsigned int repeat = 0; repeat < 16; repeat++)
         {
-          ret = sd2_enable_irq(true);
+          ret = wifi_enable_irq(true);
           if (ret == OK)
             {
-              ret = sd2_bootrom_read(0x40500000u, &value);
+              ret = wifi_bootrom_read(0x40500000u, &value);
             }
 
           if (ret < 0 || (repeat > 0 && value != reference))
@@ -1486,7 +1503,7 @@ int sf57_wifi_bus_test(void)
 
   syslog(LOG_INFO, "SF57 WiFi: DAT1 interrupts %u/%u PASS\n",
          g_wifi_test_interrupts, completed);
-  ret = sd2_bootrom_read(0x00000004u, &value);
+  ret = wifi_bootrom_read(0x00000004u, &value);
   if (ret == OK)
     {
       syslog(LOG_INFO, "SF57 WiFi: chip revision[4]=%08lx\n",
@@ -1495,7 +1512,7 @@ int sf57_wifi_bus_test(void)
 
   if (ret == OK)
     {
-      ret = sd2_bootrom_read(0x00000020u, &value);
+      ret = wifi_bootrom_read(0x00000020u, &value);
       if (ret == OK)
         {
           syslog(LOG_INFO, "SF57 WiFi: chip revision[20]=%08lx\n",
@@ -1512,9 +1529,9 @@ int sf57_wifi_bus_test(void)
 out:
   if (irq_attached)
     {
-      int disabled = sd2_enable_irq(false);
-      modifyreg32(SF57_SD2_IER, 1u << 16, 0);
-      sd2_attach_irq(NULL, NULL);
+      int disabled = wifi_enable_irq(false);
+      modifyreg32(SF57_SD_IER, 1u << 16, 0);
+      wifi_attach_irq(NULL, NULL);
       if (ret == OK)
         {
           ret = disabled;

@@ -42,6 +42,7 @@ void sf57_wifi_get_sdio_stats(FAR struct sf57_wifi_sdio_stats_s *stats,
                               bool reset);
 int  sf57_wifi_sta_disconnect(void);
 int  sf57_wifi_sta_scan(void);
+bool sf57_aicwifi_ready(void);
 bool sf57_wifi_sta_connected(void);
 int  sf57_wifi_get_sta_info(FAR struct sf57_wifi_sta_info_s *info);
 void sf57_wifi_set_log_level(unsigned int level);

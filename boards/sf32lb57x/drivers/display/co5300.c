@@ -6,6 +6,7 @@
 #include <nuttx/lcd/lcd.h>
 #include <nuttx/mutex.h>
 #include <nuttx/signal.h>
+#include <arch/board/board.h>
 #include <arch/chip/lcdc.h>
 #include <errno.h>
 #include <string.h>
@@ -35,6 +36,14 @@ static bool g_resync;
 static bool g_ready;
 #endif
 static uint16_t g_run[XRES];
+static int (*g_reset_panel)(void);
+static uint32_t g_recoveries;
+static uint32_t g_failed;
+static bool g_reset_blocked;
+static bool g_on;
+static uint8_t g_brightness;
+
+static int panel_start_locked(void);
 
 static inline uint32_t write_ram_cmd(void)
 {
@@ -81,7 +90,6 @@ static int putarea(struct lcd_dev_s *dev, fb_coord_t y0, fb_coord_t y1,
                    fb_coord_t stride)
 {
   unsigned int w;
-  unsigned int h;
   size_t bytes;
   int ret;
 
@@ -93,7 +101,6 @@ static int putarea(struct lcd_dev_s *dev, fb_coord_t y0, fb_coord_t y1,
     }
 
   w = x1 - x0 + 1;
-  h = y1 - y0 + 1;
   bytes = w * sizeof(uint16_t);
   if ((size_t)stride < bytes)
     {
@@ -101,6 +108,7 @@ static int putarea(struct lcd_dev_s *dev, fb_coord_t y0, fb_coord_t y1,
     }
 
 #ifndef CONFIG_SF57_CO5300_SHADOW_FB
+  unsigned int h = y1 - y0 + 1;
   if ((((unsigned int)x0 | (unsigned int)y0 | w | h) & 1u) != 0 ||
       (((uintptr_t)data | (uintptr_t)stride) & 3u) != 0)
     {
@@ -272,6 +280,10 @@ static int setpower(struct lcd_dev_s *dev, int power)
   if (ret == OK)
     {
       ret = sf57_lcdc_write(WRITE_REG(power ? DISP_ON : DISP_OFF), 0, 0);
+      if (ret == OK)
+        {
+          g_on = power != 0;
+        }
       nxmutex_unlock(&g_lock);
     }
 
@@ -295,18 +307,135 @@ static int setcontrast(struct lcd_dev_s *dev, unsigned int val)
   ret = nxmutex_lock(&g_lock);
   if (ret == OK)
     {
-      ret = sf57_lcdc_write(WRITE_REG(BRIGHTNESS),
-                            val * 255 / CONFIG_LCD_MAXCONTRAST, 1);
+      uint8_t level = val * 255 / CONFIG_LCD_MAXCONTRAST;
+      ret = sf57_lcdc_write(WRITE_REG(BRIGHTNESS), level, 1);
+      if (ret == OK)
+        {
+          g_brightness = level;
+        }
       nxmutex_unlock(&g_lock);
     }
 
   return ret;
 }
 
+static int panel_status_locked(struct co5300_status_s *state)
+{
+  int ret = sf57_lcdc_read(READ_REG(0x04), 3, &state->id);
+  if (ret == OK)
+    {
+      ret = sf57_lcdc_read(READ_REG(READ_POWER), 1, &state->power);
+    }
+
+  if (ret == OK)
+    {
+      ret = sf57_lcdc_read(READ_REG(READ_BRIGHT), 1, &state->brightness);
+    }
+
+  state->recoveries = g_recoveries;
+  state->failed = g_failed;
+  return ret;
+}
+
+#ifdef BOARD_LCD_HEALTHCHECK
+/* Called in task context with g_lock held. Never wake a deliberately
+ * blanked display. Confirm the observed all-zero fault twice, and allow
+ * one reset per outage. A successful ID read rearms the check.
+ */
+
+static int panel_health_locked(void)
+{
+  struct co5300_status_s state;
+  int ret;
+
+  if (!g_on || !g_brightness || g_reset_panel == NULL)
+    {
+      return OK;
+    }
+
+  for (int attempt = 0; attempt < 2; attempt++)
+    {
+      ret = panel_status_locked(&state);
+      if (ret < 0)
+        {
+          return ret;
+        }
+
+      if (state.id == CO5300_PANEL_ID)
+        {
+          g_reset_blocked = false;
+          return OK;
+        }
+
+      if (state.id || state.power || state.brightness || g_reset_blocked)
+        {
+          return -EIO;
+        }
+
+      if (attempt == 0 && nxsig_usleep(20000) < 0)
+        {
+          return -EINTR;
+        }
+    }
+
+  g_reset_blocked = true;
+  syslog(LOG_WARNING, "CO5300: zero ID, power and brightness twice; resetting panel\n");
+  ret = g_reset_panel();
+  if (ret == OK)
+    {
+      ret = panel_start_locked();
+    }
+
+  if (ret < 0)
+    {
+      g_failed++;
+      syslog(LOG_ERR, "CO5300: panel reset failed %d\n", ret);
+      return ret;
+    }
+
+  g_recoveries++;
+  return 1;
+}
+#endif
+
 static int panel_ioctl(struct lcd_dev_s *dev, int cmd, unsigned long arg)
 {
   struct co5300_sample_s *sample = (struct co5300_sample_s *)arg;
   int ret;
+
+#ifdef BOARD_LCD_HEALTHCHECK
+  if (cmd == BOARD_LCD_HEALTHCHECK)
+    {
+      ret = nxmutex_lock(&g_lock);
+      if (ret == OK)
+        {
+          ret = panel_health_locked();
+          nxmutex_unlock(&g_lock);
+        }
+
+      return ret;
+    }
+#endif
+
+  if (cmd == CO5300IOC_STATUS)
+    {
+      struct co5300_status_s *state = (struct co5300_status_s *)arg;
+
+      if (state == NULL)
+        {
+          return -EINVAL;
+        }
+
+      ret = nxmutex_lock(&g_lock);
+      if (ret < 0)
+        {
+          return ret;
+        }
+
+      ret = panel_status_locked(state);
+      nxmutex_unlock(&g_lock);
+      return ret;
+    }
 
   if (cmd != CO5300IOC_SAMPLE)
     {
@@ -374,7 +503,7 @@ static struct lcd_dev_s g_panel =
   .getareaalign = getareaalign,
 };
 
-int co5300_initialize(struct lcd_dev_s **device)
+static int panel_start_locked(void)
 {
   static const uint8_t setup[][2] =
     {
@@ -399,29 +528,17 @@ int co5300_initialize(struct lcd_dev_s **device)
          "direct DMA"
 #endif
         );
-  if (id != 0x331100)
+  if (id != CO5300_PANEL_ID)
     {
       return -ENODEV;
     }
 
-#ifdef CONFIG_SF57_CO5300_SHADOW_FB
-  g_frame = kmm_memalign(32, XRES * YRES * sizeof(uint16_t));
-  if (g_frame == NULL)
-    {
-      return -ENOMEM;
-    }
-
-  g_resync = false;
-  memset(g_frame, 0, XRES * YRES * sizeof(uint16_t));
-#else
-  g_ready = true;
-#endif
   for (unsigned int i = 0; i < sizeof(setup) / sizeof(setup[0]); i++)
     {
       ret = sf57_lcdc_write(WRITE_REG(setup[i][0]), setup[i][1], 1);
       if (ret < 0)
         {
-          goto failed;
+          return ret;
         }
     }
 
@@ -468,25 +585,50 @@ int co5300_initialize(struct lcd_dev_s **device)
   if (ret == OK)
     {
       nxsig_usleep(70000);
-      ret = sf57_lcdc_write(WRITE_REG(BRIGHTNESS), 0xff, 1);
+      ret = sf57_lcdc_write(WRITE_REG(BRIGHTNESS), g_brightness, 1);
     }
 
   if (ret == OK)
     {
-      ret = read_byte(READ_POWER);
-      if (ret >= 0)
+      uint32_t power;
+      ret = sf57_lcdc_read(READ_REG(READ_POWER), 1, &power);
+      if (ret == OK && !(power & 4))
         {
-          ret = (ret & 4) ? OK : -EIO;
+          ret = -EIO;
         }
     }
 
+  return ret;
+}
+
+int co5300_initialize(struct lcd_dev_s **device, int (*reset)(void))
+{
+  int ret;
+
+#ifdef CONFIG_SF57_CO5300_SHADOW_FB
+  g_frame = kmm_memalign(32, XRES * YRES * sizeof(uint16_t));
+  if (g_frame == NULL)
+    {
+      return -ENOMEM;
+    }
+
+  g_resync = false;
+  memset(g_frame, 0, XRES * YRES * sizeof(uint16_t));
+#else
+  g_ready = true;
+#endif
+  /* Not yet published. Recovery reuses the existing buffers under g_lock. */
+  g_brightness = 0xff;
+  ret = panel_start_locked();
   if (ret == OK)
     {
+      g_on = true;
+      g_reset_blocked = false;
+      g_reset_panel = reset;
       *device = &g_panel;
       return OK;
     }
 
-failed:
 #ifdef CONFIG_SF57_CO5300_SHADOW_FB
   kmm_free(g_frame);
   g_frame = NULL;
@@ -499,6 +641,8 @@ failed:
 void co5300_uninitialize(void)
 {
   nxmutex_lock(&g_lock);
+  g_on = false;
+  g_reset_panel = NULL;
 #ifdef CONFIG_SF57_CO5300_SHADOW_FB
   if (g_frame)
     {

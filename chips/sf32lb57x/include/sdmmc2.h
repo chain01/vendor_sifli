@@ -10,7 +10,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* SDMMC2 card/function identity discovered during SDIO enumeration. */
+/* Wi-Fi card/function identity discovered during SDIO enumeration. */
 struct sf57_wifi_info_s
 {
   uint32_t ocr;
@@ -24,7 +24,9 @@ struct sf57_wifi_info_s
   bool ready;
 };
 
-/* On-chip SDMMC2 SDIO transport API (GPDMA + DAT1 interrupt). */
+/* Wi-Fi SDIO transport API (GPDMA + DAT1 interrupt).
+ * The header keeps its original name for existing AIC port users.
+ */
 int sf57_wifi_probe(void);
 int sf57_wifi_get_info(FAR struct sf57_wifi_info_s *info);
 int sf57_wifi_readb(uint8_t function, uint32_t address, FAR uint8_t *value);

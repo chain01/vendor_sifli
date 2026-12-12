@@ -110,6 +110,7 @@ static int sample(int fd, unsigned int x, unsigned int y, uint16_t *value)
 
 static int snapshot(int fd)
 {
+  unsigned int nonzero = 0;
   uint32_t hash = 2166136261u;
   for (unsigned int y = 25; y < H; y += 50)
     {
@@ -121,11 +122,13 @@ static int snapshot(int fd)
               return -1;
             }
 
+          nonzero += value != 0;
           hash = (hash ^ value) * 16777619u;
         }
     }
 
-  printf("panel RAMRD 90-point signature=%08lx\n", (unsigned long)hash);
+  printf("panel RAMRD 90-point signature=%08lx nonzero=%u/90\n",
+         (unsigned long)hash, nonzero);
   return 0;
 }
 
@@ -401,8 +404,10 @@ static int verify(int fd)
 
 static int show_status(int fd)
 {
+  struct co5300_status_s raw;
   int power;
   int brightness;
+  int ret;
   if (ioctl(fd, LCDDEVIO_GETPOWER, (unsigned long)&power) < 0 ||
       ioctl(fd, LCDDEVIO_GETCONTRAST, (unsigned long)&brightness) < 0)
     {
@@ -416,7 +421,27 @@ static int show_status(int fd)
     }
 
   printf("panel power=%d brightness=%d\n", power, brightness);
-  return snapshot(fd);
+  if (ioctl(fd, CO5300IOC_STATUS, (unsigned long)&raw) < 0)
+    {
+      return -1;
+    }
+
+  printf("panel RDDID=%06lx RDDPM=%02lx RDBRIGHT=%02lx\n",
+         (unsigned long)raw.id, (unsigned long)raw.power,
+         (unsigned long)raw.brightness);
+  printf("panel recoveries=%lu failed=%lu\n",
+         (unsigned long)raw.recoveries, (unsigned long)raw.failed);
+  ret = snapshot(fd);
+  if (ret == 0 && (raw.id != CO5300_PANEL_ID ||
+                   power == 0 || brightness == 0))
+    {
+      puts(raw.id != CO5300_PANEL_ID ? "panel ID readback failed" :
+                                       "panel not lit");
+      errno = EIO;
+      return -1;
+    }
+
+  return ret;
 }
 
 int main(int argc, char **argv)

@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: Apache-2.0
+config SF57_ACPU
+	bool "ACPU mailbox and RPMsg services (CMake)"
+	depends on ARM_MPU
+	select RPMSG_PORT
+	---help---
+		Boot the second high-performance Cortex-M33 on demand from the
+		reserved ACPU SRAM. Use C3/C4 mailbox interrupts to transport
+		NuttX RPMsg frames for the echo and CRC32 endpoints. The ACPU
+		firmware is linked into the HCPU image by the CMake build.

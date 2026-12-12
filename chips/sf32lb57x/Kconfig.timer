@@ -1,0 +1,44 @@
+# SPDX-License-Identifier: Apache-2.0
+menuconfig SF57_TIMER
+	bool "HCPU general, advanced and basic timers"
+	depends on TIMER
+	help
+		/dev/timer0..5 use GPTIM1, GPTIM2, ATIM1, ATIM2, BTIM1 and BTIM2.
+		GPTIM2 and BTIM2 run from the 48 MHz peripheral clock. Other
+		instances require stable PCLK1 while enabled. Timer, PWM,
+		capture and quadrature modes on one instance are exclusive.
+		LPTIMs, SysTick and low-power core timers are independent.
+
+if SF57_TIMER
+
+config SF57_PWM
+	bool "Timer PWM outputs and PWM1 independent channels"
+	depends on PWM && !PWM_MULTICHAN && !PWM_PULSECOUNT && !PWM_FREQUENCY_FIXED
+	help
+		/dev/pwm0..3 use channel 1 of GPTIM1/2 and ATIM1/2. /dev/pwm4..7
+		use the independent 32-bit channels of PWM1. No pads are claimed
+		until explicitly assigned by the board with sf57_timer_setpins().
+
+config SF57_CAPTURE
+	bool "PWM input capture"
+	depends on CAPTURE && !CAPTURE_NOTIFY
+	help
+		/dev/cap0..3 use paired input capture on GPTIM1/2 and ATIM1/2.
+		Assign a physical CH1 pad with sf57_timer_setpins() before open.
+		The internal ITR0 diagnostic uses independent count and gate modes.
+
+config SF57_QENCODER
+	bool "Quadrature encoder interface"
+	depends on SENSORS_QENCODER
+	help
+		/dev/qe0..3 use channels 1 and 2 on GPTIM1/2 and ATIM1/2.
+		Assign both input pads in board code for an external encoder.
+
+config SF57_TIMER_DIAG
+	bool "Timer diagnostics (timerctl)"
+	depends on BUILTIN && BUILD_FLAT && SF57_PWM && SF57_CAPTURE && SF57_QENCODER
+	help
+		Exercise counter interrupts, PWM compare events, timer cascade
+		and quadrature register access without any board pin changes.
+
+endif

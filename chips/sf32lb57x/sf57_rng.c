@@ -49,7 +49,7 @@
 #define SF57_TRNG_CTRL      (SF57_TRNG_BASE + 0x00)
 #define SF57_TRNG_STAT      (SF57_TRNG_BASE + 0x04)
 #define SF57_TRNG_CFG       (SF57_TRNG_BASE + 0x08)
-#define SF57_TRNG_IRQ         (SF57_TRNG_BASE + 0x0c)
+#define SF57_TRNG_IRQ_REG         (SF57_TRNG_BASE + 0x0c)
 #define SF57_TRNG_RAND_SEED0  (SF57_TRNG_BASE + 0x10)
 #define SF57_TRNG_RAND_NUM0   (SF57_TRNG_BASE + 0x30)
 #define SF57_TRNG_SEED_START  (1u << 0)
@@ -92,6 +92,7 @@ static ssize_t sf57_rng_read(FAR struct file *filep, FAR char *buffer,
       uint32_t timeout = frequency ?
         (frequency / 1000u) * SF57_TRNG_TIMEOUT_MS : 24000000u;
       uint32_t start;
+      uint32_t spins = timeout; /* Also bound the wait if DWT is stopped. */
       uint32_t valid;
       uintptr_t data_reg;
 
@@ -111,13 +112,13 @@ static ssize_t sf57_rng_read(FAR struct file *filep, FAR char *buffer,
       start = *(volatile uint32_t *)0xe0001004u;
       while (!(getreg32(SF57_TRNG_STAT) & valid))
         {
-          if (getreg32(SF57_TRNG_IRQ) & SF57_TRNG_LOCKUP)
+          if (getreg32(SF57_TRNG_IRQ_REG) & SF57_TRNG_LOCKUP)
             {
               nxmutex_unlock(&g_sf57_rng_lock);
               return offset != 0 ? (ssize_t)offset : -EIO;
             }
 
-          if ((uint32_t)(*(volatile uint32_t *)0xe0001004u - start) >=
+          if (--spins == 0 || (uint32_t)(*(volatile uint32_t *)0xe0001004u - start) >=
               timeout)
             {
               nxmutex_unlock(&g_sf57_rng_lock);

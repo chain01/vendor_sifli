@@ -56,6 +56,7 @@ static struct
   uint8_t rx_tail;
   uint8_t rx_count;
   bool registered;
+  bool mac_valid;
   bool dhcp_started;
 } g_aic_net;
 
@@ -218,9 +219,8 @@ int sf57_aic_net_register(void)
   if (ret == 0)
     {
       g_aic_net.registered = true;
-      static const uint8_t mac[IFHWADDRLEN] =
-        {0x02, 0x00, 0x5e, 0x57, 0x00, 0x01};
-      memcpy(lower->netdev.d_mac.ether.ether_addr_octet, mac, sizeof(mac));
+      /* The radio publishes its own address after firmware startup. */
+      netdev_lower_carrier_off(lower);
     }
 
   return ret;
@@ -233,7 +233,7 @@ void sf57_aicwifi_set_link(bool connected)
       return;
     }
 
-  if (connected)
+  if (connected && g_aic_net.mac_valid)
     {
       netdev_lower_carrier_on(&g_aic_net.lower);
     }
@@ -396,15 +396,29 @@ int aicwf_net_if_get_ip(net_if_t handle, uint32_t *ip, uint32_t *mask,
   return 0;
 }
 
+int sf57_aic_load_mac(void)
+{
+  const uint8_t *mac = aic_get_mac_address();
+  static const uint8_t zero[IFHWADDRLEN];
+
+  if (mac == NULL || (mac[0] & 1u) != 0 ||
+      memcmp(mac, zero, IFHWADDRLEN) == 0)
+    {
+      g_aic_net.mac_valid = false;
+      sf57_aicwifi_set_link(false);
+      return -EADDRNOTAVAIL;
+    }
+
+  memcpy(g_aic_net.lower.netdev.d_mac.ether.ether_addr_octet, mac,
+         IFHWADDRLEN);
+  g_aic_net.mac_valid = true;
+  return OK;
+}
+
 void aicwf_net_if_update_mac(net_if_t handle)
 {
-  uint8_t *mac = aic_get_mac_address();
   (void)handle;
-  if (mac)
-    {
-      memcpy(g_aic_net.lower.netdev.d_mac.ether.ether_addr_octet, mac,
-             IFHWADDRLEN);
-    }
+  sf57_aic_load_mac();
 }
 
 void aicwf_net_if_release_all(void)
@@ -414,6 +428,7 @@ void aicwf_net_if_release_all(void)
 
 int aicwf_net_init(void)
 {
+  int ret = -ENOMEM;
   if (netif_dev.net_inited) return 0;
   memset(&netif_dev, 0, sizeof(netif_dev));
   aic_co_list_init(&netif_dev.net_tx_buf_free_list);
@@ -423,7 +438,7 @@ int aicwf_net_init(void)
       aicwf_rtos_semaphore_create(&netif_dev.net_tx_buf_sema, "aic_tx_sem",
                                   SF57_AIC_TXBUF_CNT, 0) != 0)
     {
-      return -ENOMEM;
+      goto failed;
     }
 
   /* Pre-allocate the TX buffer tag pool with persistent packet buffers so
@@ -437,7 +452,7 @@ int aicwf_net_init(void)
 
       if (tag == NULL)
         {
-          break;
+          goto failed;
         }
 
       memset(tag, 0, sizeof(*tag));
@@ -445,16 +460,28 @@ int aicwf_net_init(void)
       if (tag->buf == NULL)
         {
           aicwf_rtos_free(tag);
-          break;
+          goto failed;
         }
 
       aic_co_list_push_back(&netif_dev.net_tx_buf_free_list, &tag->hdr);
       netif_dev.net_tx_buf_cnt++;
-      aicwf_rtos_semaphore_signal(netif_dev.net_tx_buf_sema, false);
+      int posted = aicwf_rtos_semaphore_signal(netif_dev.net_tx_buf_sema, false);
+      if (posted < 0)
+        {
+          ret = posted;
+          goto failed;
+        }
     }
 
   netif_dev.net_inited = true;
   return 0;
+
+failed:
+  /* The flow-control threshold assumes a full pool. No tags have been
+   * handed out yet, so the ordinary deinit path owns every allocation.
+   */
+  aicwf_net_deinit();
+  return ret;
 }
 
 void aicwf_net_deinit(void)
@@ -479,6 +506,7 @@ void aicwf_net_deinit(void)
     }
 
   netif_dev.net_inited = false;
+  g_tx_reserved = 0;
   if (netif_dev.l2_mutex) aicwf_rtos_mutex_delete(netif_dev.l2_mutex);
   if (netif_dev.l2_semaphore) aicwf_rtos_semaphore_delete(netif_dev.l2_semaphore);
   if (netif_dev.net_tx_buf_mutex)

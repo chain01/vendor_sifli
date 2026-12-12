@@ -18,8 +18,16 @@
 #include "sf57_regs.h"
 #include "sf57_iochip.h"
 #include <arch/chip/perf.h>
+#ifdef CONFIG_SF57_UART_DMA
+#  include <nuttx/cache.h>
+#  include <nuttx/mutex.h>
+#  include <nuttx/semaphore.h>
+#  include <arch/chip/sf57_bus.h>
+#endif
 
-#define UART_M0          (1u << 12)
+#if defined(CONFIG_SF57_USART1) || defined(CONFIG_SF57_USART2) || \
+    defined(CONFIG_SF57_USART3)
+#define UART_M0          (1u << 27)
 #define UART_M1          (1u << 28)
 #define UART_PARITY      (1u << 10)
 #define UART_PARITY_ODD  (1u << 9)
@@ -48,6 +56,10 @@ struct sf57_uart_priv_s
   bool      has_oflow;
   speed_t   speed;
   tcflag_t  cflag;
+#ifdef CONFIG_SF57_UART_DMA
+  uint32_t dma_mask;
+  uint32_t dma_irq;
+#endif
 };
 
 static inline uint32_t uart_getreg(FAR struct sf57_uart_priv_s *priv,
@@ -118,6 +130,13 @@ static int sf57_interrupt(int irq, FAR void *context, FAR void *arg)
 
   (void)irq;
   (void)context;
+
+#ifdef CONFIG_SF57_UART_DMA
+  /* A pending IRQ from just before DMAR was enabled must not clear
+   * error flags that belong to the raw block.
+   */
+  if (priv->dma_mask & SF57_UART_RXNE) return OK;
+#endif
 
   if ((status & enabled & SF57_UART_RXNE) != 0)
     {
@@ -199,7 +218,7 @@ static int sf57_configure(FAR struct uart_dev_s *dev,
     }
 
   baud_div = (SF57_XTAL_HZ + baud / 2u) / baud;
-  if (baud_div < 16u || baud_div > 0xfffu)
+  if (baud_div < 16u || baud_div > 0xffffu)
     {
       return -EINVAL;
     }
@@ -278,8 +297,251 @@ static int sf57_configure(FAR struct uart_dev_s *dev,
 }
 #endif
 
+#ifdef CONFIG_SF57_UART_DMA
+/* UM5701 sections 6.1 and 7.3. Keep the TTY in interrupt mode unless
+ * a client explicitly requests a bounded raw block. The two channels
+ * have the same acquisition order as SPI1. Audio, Wi-Fi and TF use 0..3.
+ */
+
+#define UART_DMAR       (1u << 6)
+#define UART_DMAT       (1u << 7)
+#define UART_IRQ_MASK   (SF57_UART_RXNE | SF57_UART_TXE | UART_PEIE)
+
+static mutex_t g_uart_dma_lock = NXMUTEX_INITIALIZER;
+static uint8_t g_uart_tx[SF57_UART_DMA_MAX] aligned_data(32);
+static uint8_t g_uart_rx[SF57_UART_DMA_MAX] aligned_data(32);
+
+struct uart_block_s
+{
+  struct dma_chan_s *chan;
+  sem_t sem;
+  ssize_t result;
+  bool armed;
+};
+
+static void uart_block_done(struct dma_chan_s *chan, void *arg, ssize_t len)
+{
+  struct uart_block_s *block = arg;
+  (void)chan;
+  block->result = len;
+  nxsem_post(&block->sem);
+}
+
+static int uart_block_arm(struct uart_block_s *block, uintptr_t base,
+                          bool rx, size_t len)
+{
+  unsigned int req = base == SF57_USART1 ? 4 : base == SF57_USART2 ? 6 : 26;
+  struct dma_config_s config =
+    {
+      .direction = rx ? DMA_DEV_TO_MEM : DMA_MEM_TO_DEV,
+      .src_drq   = rx ? req + 1 : 0,
+      .dst_drq   = rx ? 0 : req,
+      .src_width = 1,
+      .dst_width = 1,
+      .src_step  = rx ? 0 : 1,
+      .dst_step  = rx ? 1 : 0,
+      .priority  = rx ? 3 : 2,
+    };
+
+  int ret = DMA_CONFIG(block->chan, &config);
+  if (ret == OK)
+    {
+      uintptr_t dst = rx ? (uintptr_t)g_uart_rx : base + SF57_UART_TDR_OFF;
+      uintptr_t src = rx ? base + SF57_UART_RDR_OFF : (uintptr_t)g_uart_tx;
+      ret = DMA_START(block->chan, uart_block_done, block, dst, src, len);
+      block->armed = ret == OK;
+    }
+
+  return ret;
+}
+
+static int uart_block_wait(struct uart_block_s *block, clock_t start,
+                           clock_t ticks, size_t len)
+{
+  clock_t elapsed = clock_systime_ticks() - start;
+  clock_t left = elapsed < ticks ? ticks - elapsed : 0;
+  int ret = nxsem_tickwait_uninterruptible(&block->sem, left);
+  if (ret < 0)
+    {
+      return ret;
+    }
+
+  return block->result == (ssize_t)len ? OK : -EIO;
+}
+
+static int uart_block_stop(struct uart_block_s *block, uint16_t *done)
+{
+  int ret = OK;
+  if (block->armed)
+    {
+      ret = DMA_STOP(block->chan);
+      if (block->result > 0)
+        {
+          *done = (uint16_t)block->result;
+        }
+    }
+
+  if (block->chan)
+    {
+      DMA_PUT_CHAN(sf57_dma_get_device(), block->chan);
+    }
+
+  nxsem_destroy(&block->sem);
+  return ret;
+}
+
+static int uart_dma_transfer(struct uart_dev_s *dev, struct sf57_uart_dma_s *x)
+{
+  struct sf57_uart_priv_s *priv = dev->priv;
+  struct uart_block_s rx = {0};
+  struct uart_block_s tx = {0};
+  uint32_t cr3;
+  irqstate_t flags;
+  clock_t start;
+  clock_t ticks;
+  int ret;
+  int stop;
+
+  if (!x || (!x->tx && !x->rx) || !x->len || x->len > SF57_UART_DMA_MAX ||
+      !x->timeout_ms || x->timeout_ms > 2000)
+    {
+      return -EINVAL;
+    }
+
+  x->rx_done = x->tx_done = 0;
+  x->isr = 0;
+  if (nxmutex_trylock(&g_uart_dma_lock) < 0)
+    {
+      return -EBUSY;
+    }
+
+  start = clock_systime_ticks();
+  ticks = MSEC2TICK(x->timeout_ms);
+  nxsem_init(&rx.sem, 0, 0);
+  nxsem_init(&tx.sem, 0, 0);
+  if (x->rx) rx.chan = sf57_dma_try_get(5);
+  if (x->tx) tx.chan = sf57_dma_try_get(6);
+  if ((x->rx && !rx.chan) || (x->tx && !tx.chan))
+    {
+      ret = -EBUSY;
+      goto out;
+    }
+
+  if (x->rx)
+    {
+      uintptr_t p = (uintptr_t)g_uart_rx;
+      up_flush_dcache(p, p + sizeof(g_uart_rx));
+      ret = uart_block_arm(&rx, priv->base, true, x->len);
+      if (ret < 0) goto out;
+    }
+
+  if (x->tx)
+    {
+      uintptr_t p = (uintptr_t)g_uart_tx;
+      memcpy(g_uart_tx, x->tx, x->len);
+      up_clean_dcache(p, p + sizeof(g_uart_tx));
+      ret = uart_block_arm(&tx, priv->base, false, x->len);
+      if (ret < 0) goto out;
+    }
+
+  /* Wait for queued console output and the last stop bit. Never consume
+   * input already queued by the terminal driver.
+   */
+
+  for (;;)
+    {
+      flags = uart_spinlock(dev, false);
+      cr3 = uart_getreg(priv, SF57_UART_CR3_OFF);
+      uint32_t sr = uart_getreg(priv, SF57_UART_ISR_OFF);
+      uint32_t cr1 = uart_getreg(priv, SF57_UART_CR1_OFF);
+      if ((cr3 & (UART_DMAR | UART_DMAT)) ||
+          (x->rx && (dev->recv.head != dev->recv.tail || (sr & SF57_UART_RXNE))))
+        {
+          uart_spinunlock(dev, false, flags);
+          ret = -EBUSY;
+          goto out;
+        }
+
+      if (dev->xmit.head == dev->xmit.tail && (sr & SF57_UART_TC))
+        {
+          /* Keep normal RX interrupts live during a transmit-only
+           * transfer. Never consume or acknowledge TTY input there.
+           */
+          priv->dma_mask = x->rx ? UART_IRQ_MASK : SF57_UART_TXE;
+          priv->dma_irq = cr1 & priv->dma_mask;
+          uart_putreg(priv, SF57_UART_CR1_OFF, cr1 & ~priv->dma_mask);
+          if (x->rx) uart_putreg(priv, SF57_UART_ICR_OFF, SF57_UART_ERRORS);
+          uart_putreg(priv, SF57_UART_CR3_OFF,
+                      (x->rx ? (cr3 & ~UART_ERROR_IRQ) | UART_DMAR : cr3) |
+                      (x->tx ? UART_DMAT : 0));
+          uart_spinunlock(dev, false, flags);
+          break;
+        }
+
+      uart_spinunlock(dev, false, flags);
+      if (clock_systime_ticks() - start >= ticks)
+        {
+          ret = -ETIMEDOUT;
+          goto out;
+        }
+
+      nxsig_usleep(1000);
+    }
+
+  ret = x->tx ? uart_block_wait(&tx, start, ticks, x->len) : OK;
+  if (ret == OK && x->rx)
+    {
+      ret = uart_block_wait(&rx, start, ticks, x->len);
+    }
+
+  while (ret == OK && x->tx &&
+         !(uart_getreg(priv, SF57_UART_ISR_OFF) & SF57_UART_TC))
+    {
+      if (clock_systime_ticks() - start >= ticks)
+        {
+          ret = -ETIMEDOUT;
+        }
+    }
+
+  flags = uart_spinlock(dev, false);
+  uart_putreg(priv, SF57_UART_CR3_OFF, cr3);
+  x->isr = uart_getreg(priv, SF57_UART_ISR_OFF);
+  if (x->rx && (x->isr & SF57_UART_ERRORS))
+    {
+      uart_putreg(priv, SF57_UART_ICR_OFF, x->isr & SF57_UART_ERRORS);
+      if (ret == OK) ret = -EIO;
+    }
+
+  modifyreg32(priv->base + SF57_UART_CR1_OFF, priv->dma_mask, priv->dma_irq);
+  priv->dma_mask = 0;
+  uart_spinunlock(dev, false, flags);
+
+out:
+  stop = uart_block_stop(&tx, &x->tx_done);
+  if (ret == OK) ret = stop;
+  stop = uart_block_stop(&rx, &x->rx_done);
+  if (ret == OK) ret = stop;
+  if (ret == OK && x->rx)
+    {
+      uintptr_t p = (uintptr_t)g_uart_rx;
+      up_invalidate_dcache(p, p + sizeof(g_uart_rx));
+      memcpy(x->rx, g_uart_rx, x->len);
+    }
+
+  nxmutex_unlock(&g_uart_dma_lock);
+  return ret;
+}
+#endif
+
 static int sf57_ioctl(FAR struct file *filep, int cmd, unsigned long arg)
 {
+#ifdef CONFIG_SF57_UART_DMA
+  if (cmd == SF57IOC_UART_DMA)
+    {
+      return uart_dma_transfer(filep->f_inode->i_private,
+                               (struct sf57_uart_dma_s *)(uintptr_t)arg);
+    }
+#endif
 #ifdef CONFIG_SERIAL_TERMIOS
   FAR struct termios *settings = (FAR struct termios *)(uintptr_t)arg;
   FAR struct uart_dev_s *dev = filep->f_inode->i_private;
@@ -314,7 +576,14 @@ static int sf57_ioctl(FAR struct file *filep, int cmd, unsigned long arg)
           return -EINVAL;
         }
 
+#ifdef CONFIG_SF57_UART_DMA
+      if (nxmutex_trylock(&g_uart_dma_lock) < 0) return -EBUSY;
+      int ret = sf57_configure(dev, priv, settings);
+      nxmutex_unlock(&g_uart_dma_lock);
+      return ret;
+#else
       return sf57_configure(dev, priv, settings);
+#endif
     }
 #else
   (void)filep;
@@ -360,6 +629,14 @@ static void sf57_irqbit(FAR struct uart_dev_s *dev, uint32_t bit, bool enable)
 {
   FAR struct sf57_uart_priv_s *priv = dev->priv;
   irqstate_t flags = up_irq_save();
+#ifdef CONFIG_SF57_UART_DMA
+  if (priv->dma_mask & bit)
+    {
+      priv->dma_irq = (priv->dma_irq & ~bit) | (enable ? bit : 0);
+      up_irq_restore(flags);
+      return;
+    }
+#endif
   modifyreg32(priv->base + SF57_UART_CR1_OFF, enable ? 0 : bit,
               enable ? bit : 0);
   up_irq_restore(flags);
@@ -373,6 +650,9 @@ static void sf57_rxint(FAR struct uart_dev_s *dev, bool enable)
 static bool sf57_rxavailable(FAR struct uart_dev_s *dev)
 {
   FAR struct sf57_uart_priv_s *priv = dev->priv;
+#ifdef CONFIG_SF57_UART_DMA
+  if (priv->dma_mask & SF57_UART_RXNE) return false;
+#endif
   return (uart_getreg(priv, SF57_UART_ISR_OFF) & SF57_UART_RXNE) != 0;
 }
 
@@ -390,6 +670,9 @@ static void sf57_txint(FAR struct uart_dev_s *dev, bool enable)
 static bool sf57_txready(FAR struct uart_dev_s *dev)
 {
   FAR struct sf57_uart_priv_s *priv = dev->priv;
+#ifdef CONFIG_SF57_UART_DMA
+  if (priv->dma_mask & SF57_UART_TXE) return false;
+#endif
   return (uart_getreg(priv, SF57_UART_ISR_OFF) & SF57_UART_TXE) != 0;
 }
 
@@ -552,17 +835,25 @@ static struct uart_dev_s g_usart3_dev =
 
 #if defined(CONFIG_USART1_SERIAL_CONSOLE) && defined(CONFIG_SF57_USART1)
 #  define CONSOLE_DEV g_usart1_dev
+#  define SF57_CONSOLE_PORT 1
 #elif defined(CONFIG_USART2_SERIAL_CONSOLE) && defined(CONFIG_SF57_USART2)
 #  define CONSOLE_DEV g_usart2_dev
+#  define SF57_CONSOLE_PORT 2
 #elif defined(CONFIG_USART3_SERIAL_CONSOLE) && defined(CONFIG_SF57_USART3)
 #  define CONSOLE_DEV g_usart3_dev
+#  define SF57_CONSOLE_PORT 3
 #elif defined(CONFIG_SF57_USART1)
 #  define CONSOLE_DEV g_usart1_dev
+#  define SF57_CONSOLE_PORT 1
 #elif defined(CONFIG_SF57_USART2)
 #  define CONSOLE_DEV g_usart2_dev
+#  define SF57_CONSOLE_PORT 2
 #elif defined(CONFIG_SF57_USART3)
 #  define CONSOLE_DEV g_usart3_dev
+#  define SF57_CONSOLE_PORT 3
 #endif
+
+#endif /* Any HCPU USART */
 
 void sf57_uart_setup(void)
 {
@@ -589,33 +880,29 @@ void up_putc(int ch)
 
 void arm_serialinit(void)
 {
+#ifdef CONSOLE_DEV
   int minor = 0;
   char path[16];
-
-#ifdef CONSOLE_DEV
   uart_register("/dev/console", &CONSOLE_DEV);
   snprintf(path, sizeof(path), "/dev/ttyS%d", minor++);
   uart_register(path, &CONSOLE_DEV);
 #endif
 
-#ifdef CONFIG_SF57_USART1
-  if (&g_usart1_dev != &CONSOLE_DEV)
+#if defined(CONFIG_SF57_USART1) && SF57_CONSOLE_PORT != 1
     {
       snprintf(path, sizeof(path), "/dev/ttyS%d", minor++);
       uart_register(path, &g_usart1_dev);
     }
 #endif
 
-#ifdef CONFIG_SF57_USART2
-  if (&g_usart2_dev != &CONSOLE_DEV)
+#if defined(CONFIG_SF57_USART2) && SF57_CONSOLE_PORT != 2
     {
       snprintf(path, sizeof(path), "/dev/ttyS%d", minor++);
       uart_register(path, &g_usart2_dev);
     }
 #endif
 
-#ifdef CONFIG_SF57_USART3
-  if (&g_usart3_dev != &CONSOLE_DEV)
+#if defined(CONFIG_SF57_USART3) && SF57_CONSOLE_PORT != 3
     {
       snprintf(path, sizeof(path), "/dev/ttyS%d", minor++);
       uart_register(path, &g_usart3_dev);

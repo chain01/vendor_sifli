@@ -117,7 +117,12 @@ int sf57_aicwifi_initialize(void)
       return ret;
     }
 
-  aicwf_net_if_update_mac(NULL);
+  ret = sf57_aic_load_mac();
+  if (ret < 0)
+    {
+      syslog(LOG_ERR, "AIC8800 invalid station MAC\n");
+      return ret;
+    }
 
   ret = wifi_switch_mode(WIFI_MODE_STA);
   if (ret < 0)
@@ -212,6 +217,11 @@ int sf57_wifi_sta_scan(void)
 {
   int ret = sf57_aicwifi_initialize();
   return ret < 0 ? ret : aic_wifi_scan();
+}
+
+bool sf57_aicwifi_ready(void)
+{
+  return g_aic_initialized;
 }
 
 bool sf57_wifi_sta_connected(void)

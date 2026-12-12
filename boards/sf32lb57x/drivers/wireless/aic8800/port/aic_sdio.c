@@ -1,7 +1,7 @@
 /****************************************************************************
  * arch/arm/src/sf32lb57x/sf57_aic_sdio.c
  *
- * AIC8800 SDIO host callbacks backed by the board's native SDMMC2 transport.
+ * AIC8800 SDIO host callbacks backed by the board's native SDMMC transport.
  ****************************************************************************/
 
 #include <nuttx/config.h>

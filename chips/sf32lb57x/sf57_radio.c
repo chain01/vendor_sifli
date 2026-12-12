@@ -5,6 +5,7 @@
 #include <nuttx/config.h>
 #include <nuttx/arch.h>
 #include <arch/chip/perf.h>
+#include <arch/chip/sf57_adc.h>
 #include <errno.h>
 #include <string.h>
 #include <syslog.h>
@@ -158,7 +159,7 @@ static void sf57_patch(void)
   putreg32(enabled, LP_PATCH_HW + 0x80);
 }
 
-int sf57_radio_prepare(void)
+static int sf57_radio_boot(void)
 {
   /* RC-clock NVDS tags: wakeup time, sleep, debug mask, BD_ADDR, RC clock. */
   uint8_t nvds[] = {0x0d, 2, 0x64, 0x19, 0x12, 1, 1, 0x2f, 4, 0x20, 0, 0, 0,
@@ -236,6 +237,21 @@ int sf57_radio_prepare(void)
   putreg32(SF57_BT_TX_LP_ALIAS, LP_CONFIG + 200);
   sf57_patch();
   return sf57_radio_calibrate();
+}
+
+int sf57_radio_prepare(void)
+{
+#ifdef SF57_ADC_SHARED_RF
+  /* Protect both the shared ATE bank and RF's internal ADC input. */
+
+  int ret = sf57_adc_rf_acquire();
+  if (ret < 0) return ret;
+  ret = sf57_radio_boot();
+  sf57_adc_rf_release();
+  return ret;
+#else
+  return sf57_radio_boot();
+#endif
 }
 
 void sf57_radio_release(void)

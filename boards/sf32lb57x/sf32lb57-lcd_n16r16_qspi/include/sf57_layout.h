@@ -16,14 +16,18 @@
 #define SF57_BOOT_RUN       0x20020000
 #define SF57_BOOT_STACK     0x20042000
 #define SF57_APP_BASE       0x12020000
-#define SF57_APP_LIMIT      0x00700000
-#define SF57_FS_BASE        0x128e0000
-#define SF57_FS_SIZE        0x00400000
 #define SF57_SRAM_BASE      0x20000000
 #define SF57_SRAM_SIZE      0x0006fc00
 #define SF57_PSRAM_BASE     0x60000000
 #define SF57_PSRAM_SIZE     0x01000000
+#ifdef CONFIG_SF57_BOARD_EPD
+#  include "sf57_epd_layout.h"
+#else
+#define SF57_APP_LIMIT      0x00700000
+#define SF57_FS_BASE        0x128e0000
+#define SF57_FS_SIZE        0x00400000
 /* Unallocated on this board; reserve the final 64 KiB for memspeed. */
 #define SF57_BENCH_BASE     0x12ff0000
 #define SF57_BENCH_SIZE     0x00010000
+#endif
 #endif
