@@ -374,8 +374,84 @@ void up_idle(void)
   pm_idle(sf32_idle);
 }
 
+#ifdef CONFIG_SF32_EPD_HIBERNATE
+/* No LCPU client. sf32_pm_prepare already parked LPSYS with CPUWAIT.
+ * Wait for XIP traffic to drain in SRAM, issue NOR deep power-down, and
+ * retain the parked controls and SB levels. ROM releases NOR on reboot.
+ * LDO18 has been discharging since startup. Release only its discharge
+ * bit, leaving the regulator off. Nothing after B9 can return to XIP.
+ */
+
+static __attribute__((section(".ramfunc"), noinline))
+int rtc_powerdown(void)
+{
+  uint32_t tries = 100000;
+
+  while (getreg32(MPI2_SR) & MPI2_BUSY)
+    {
+      if (!--tries)
+        {
+          return -EBUSY;
+        }
+    }
+
+  putreg32((getreg32(MPI2_CCR1) & ~0x3fffffu) | 1u, MPI2_CCR1);
+  nor_command(0xb9);
+  putreg32(EPD_HOLD1, PMUC_PRSR1);
+  putreg32(EPD_HOLD2 | PMUC_HOLD_SB, PMUC_PRSR2);
+  putreg32(getreg32(PMUC_PERI_LDO) & ~PMUC_LDO18_PD, PMUC_PERI_LDO);
+  __asm__ volatile ("dsb sy" ::: "memory");
+  putreg32(getreg32(PMUC_CR) | PMUC_HIBER, PMUC_CR);
+  for (;;)
+    {
+      __asm__ volatile ("dsb sy" ::: "memory");
+    }
+}
+
+int sf32_pm_hibernate(unsigned int seconds)
+{
+  irqstate_t flags;
+  uint32_t mask;
+  int ret;
+
+  if (!seconds || seconds > SF32_HIBERNATE_MAX)
+    {
+      return -EINVAL;
+    }
+
+  flags = up_irq_save();
+  if (!g_ready || g_auto || g_mode || g_release ||
+      pm_staycount(PM_IDLE_DOMAIN, PM_NORMAL) ||
+      pm_staycount(PM_IDLE_DOMAIN, PM_IDLE) != 1 ||
+      pm_staycount(PM_IDLE_DOMAIN, PM_STANDBY) ||
+      pm_staycount(PM_IDLE_DOMAIN, PM_SLEEP) ||
+      (getreg32(HP_ISSR) & 3u) || (getreg32(PMUC_PERI_LDO) & PMUC_LDO18_EN) ||
+      !(getreg32(SF32LB57_USART1_ISR) & SF32LB57_USART_ISR_TC))
+    {
+      up_irq_restore(flags);
+      return -EBUSY;
+    }
+
+  ret = sf32_rtc_arm(seconds);
+  if (ret == OK)
+    {
+      __asm__ volatile ("mrs %0, primask\n cpsid i\n dsb sy\n isb sy"
+                        : "=r"(mask) :: "memory");
+      ret = rtc_powerdown();
+      __asm__ volatile ("msr primask, %0" :: "r"(mask) : "memory");
+      sf32_rtc_disarm();
+    }
+
+  up_irq_restore(flags);
+  return ret;
+}
+#endif
+
 void sf32_pm_report(void)
 {
+#ifdef CONFIG_SF32_EPD_HIBERNATE
+  sf32_rtc_report();
+#endif
   printf("RCC csr=%08lx cfgr=%08lx dw=%08lx en=%08lx/%08lx\n",
          getreg32(HP_CSR), getreg32(HP_CFGR), getreg32(HP_DWCFGR),
          getreg32(HP_ENR1), getreg32(HP_ENR2));
@@ -640,6 +716,9 @@ int sf32_pm_prepare(void)
     }
 
   flags = up_irq_save();
+#ifdef CONFIG_SF32_EPD_HIBERNATE
+  sf32_rtc_boot();
+#endif
   epd_clocks();
   ret = epd_pmu_configure();
 #ifdef CONFIG_SF32_EPD_PSRAM_OFF

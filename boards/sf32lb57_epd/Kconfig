@@ -13,3 +13,13 @@ config SF32_EPD_PSRAM_OFF
 		heap, display buffers or DMA clients. Disconnect SA, gate MPI1
 		and turn off VDD18. This loses all PSRAM contents and keeps it
 		off after wake. Leave disabled when porting PSRAM support.
+
+config SF32_EPD_HIBERNATE
+	bool "Allow explicit RTC reboot from Hibernate on a headless EPD"
+	depends on SF32_EPD_PSRAM_OFF && !RTC
+	default n
+	help
+		Add the sfpm hibernate command. This is an explicit poweroff
+		which discards all RAM, for a board without mounted storage,
+		active DMA or LCPU clients. Requires the EPD crystal and ROM
+		release of MPI2 NOR. Reserves the RTC wakeup timer.

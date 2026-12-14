@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: Apache-2.0 */
-/* NSH test command. The calling task sleeps through the normal NuttX
- * watchdog queue. It never calls the chip sleep routine directly.
+/* Timed sleeps use the normal NuttX watchdog queue. An explicit Hibernate
+ * request instead powers off the entire system and reboots from ROM.
  */
 
 #include <nuttx/config.h>
@@ -43,6 +43,34 @@ int sfpm_main(int argc, char **argv)
     {
       goto usage;
     }
+
+#ifdef CONFIG_SF32_EPD_HIBERNATE
+  if (!strcmp(argv[1], "hibernate"))
+    {
+      unsigned long sec = strtoul(argv[2], &end, 10);
+      if (argv[2][0] < '0' || argv[2][0] > '9' || *end ||
+          sec < 1 || sec > SF32_HIBERNATE_MAX)
+        {
+          goto usage;
+        }
+
+      printf("BEGIN hibernate sec=%lu reboot=1\n", sec);
+      fflush(stdout);
+
+      /* Flush the console and respect the SDK's >=100 ms low interval
+       * for HIBER_EN, already cleared in sf32_rtc_boot().
+       */
+
+      if (usleep(110000) < 0)
+        {
+          return 1;
+        }
+
+      rc = sf32_pm_hibernate(sec);
+      printf("Hibernate rejected rc=%d\n", rc);
+      return 1;
+    }
+#endif
 
   mode = !strcmp(argv[1], "deep") ? 2 : !strcmp(argv[1], "light") ? 1 : 0;
   nap = !strcmp(argv[1], "nap");
@@ -93,6 +121,10 @@ int sfpm_main(int argc, char **argv)
   return rc != 0;
 
 usage:
+#ifdef CONFIG_SF32_EPD_HIBERNATE
+  printf("sfpm hibernate seconds (1..%u, RTC reboot, loses RAM)\n",
+         SF32_HIBERNATE_MAX);
+#endif
   puts("sfpm [auto|console]");
   puts("sfpm [wait|lock|light|deep|nap ms] (1..300000, light/deep/nap >=30)");
   return 1;

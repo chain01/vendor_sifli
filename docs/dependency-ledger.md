@@ -205,3 +205,15 @@ bash vendor/sifli/boards/sf32lb57gy_lcd/scripts/static-check.sh "$EVIDENCE/nuttx
 | `drivers/hal/bf0_hal_mpi_psram.c:524-537,614-622`、`drivers/hal/bf0_hal_mpi.c:205-235,261-280,438-460` | 仅在诊断构建对比 MR6 DPD、SA 挂起和 LDO18 断电 | 最终固件未保留试验命令或直接写 MR6。测量来自板端直流输入，未分流测量芯片或每条支路 |
 
 第二轮实测及复现见控制目录 `docs/SF32LB57-EPD-DEEP-R2.md`。第一轮数据保留。
+
+### EPD RTC 关机唤醒（COM84，2026-12-14）
+
+仅 EPD 的 pm 配置打开 `CONFIG_SF32_EPD_HIBERNATE`，依赖 `SF32_EPD_PSRAM_OFF` 且禁止与原生 RTC 驱动共用。新增原生 `chips/sf32/sf32_rtcwake.c`，本轮仍无 HAL 链接依赖。未更改 ROM、SFBL、FTAB、NuttX 内核或 SDK 工程。
+
+| 核对来源 | 实现和资源归属 | 约束 |
+| --- | --- | --- |
+| UM5701 V0.1 §4.2.5、表 3-5、9-8，SDK `drivers/cmsis/sf32lb57x/{rtc,pmuc}.h` | 仅显式指令占用 RTC WUT、PMUC RTC 唤醒使能和 HIBER_EN。使用板载 LXT32，首次启动 RTC，保留日历和 SDK 的 BKP0–9。以 boot CR、WSR、WER、WUTF 和 WUTE 判断 RTC 关机唤醒，随后停定时器并清标志。| 相对秒数，掉电丢失全部 SRAM。与定时休眠、PA18 提前唤醒和自动 PM 互斥。绝对日期闹钟、停电保持和设备驱动收尾未接入。 |
+| SiFli-SDK `drivers/hal/bf0_hal_pmu.c:162-175,215-279,324-340,350-396`，`bf0_hal_rtc.c:73-134,1068-1120` | 按 Hibernate 保留 RTC，保留开机键、低电压保护使能。LCPU 由现有 PM 初始化停在 CPUWAIT，LDO18 已在开机时放电。启动后清 HIBER_EN，命令发出后再留 110 ms。| SDK Shutdown 会禁用 RTC。本接口只供单核无活跃外设、无挂载介质的 NSH 评估。需在新系统中重新审查关机协调及 RTC 所有权。 |
+| EPD 工程 `src/boards/board_service.c:252-283`、`boards/sf32lb57-epd-gyd7n6/bsp_pinmux.c:53-90`，UM5701 §5.13 | 参考合封 NOR 休眠与 GPIO 保持做法。从 SRAM 向 MPI2 发 B9，保持 SB 组和 PA01、05、08–10、42–44、52–54、57，释放 LDO18 放电。唤醒后由引导链恢复 XIP，板级输出设置好再解除保持。| 不把本板 3.3 V 常供 NOR 当可关断电源。引导链、封装或外设改变后必须复核。 |
+
+控制目录复现与证据见 `docs/SF32LB57-EPD-RTC-R3.md`。

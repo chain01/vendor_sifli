@@ -85,6 +85,10 @@ if(CONFIG_SF32_PM)
   list(APPEND SRCS sf32_pm.c)
 endif()
 
+if(CONFIG_SF32_EPD_HIBERNATE)
+  list(APPEND SRCS sf32_rtcwake.c)
+endif()
+
 target_sources(arch PRIVATE ${SRCS})
 
 # SF32LB57_HCPU marks the HCPU build of a dual-core die.  It is a plain

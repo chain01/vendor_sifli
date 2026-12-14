@@ -62,6 +62,50 @@
 #define PMUC_HXT3          (PMUC_CR + 0x74u)
 #define PMUC_HXT_DELAY     (63u << 4)
 
+/* SF32LB57x PMUC and RTC (UM5701 tables 3-5 and 9-8). */
+
+#define PMUC_SEL_LXT       (1u << 1)
+#define PMUC_HIBER         (1u << 2)
+#define PMUC_WER           (PMUC_CR + 0x04u)
+#define PMUC_WSR           (PMUC_CR + 0x08u)
+#define PMUC_RTC           (1u << 16)
+#define PMUC_PRSR1         (PMUC_CR + 0xa4u)
+#define PMUC_PRSR2         (PMUC_CR + 0xa8u)
+#define PMUC_PRCR1         (PMUC_CR + 0xacu)
+#define PMUC_PRCR2         (PMUC_CR + 0xb0u)
+#define PMUC_HOLD_SB       (1u << 30)
+
+/* EPD V1.1. Retain only parked controls and the live NOR bus. */
+
+#define EPD_HOLD1          ((1u << 1) | (1u << 5) | (7u << 8))
+#define EPD_HOLD2          ((7u << 10) | (7u << 20) | (1u << 25))
+
+#define RTC_BASE           0x500cb000u
+#define RTC_CR             (RTC_BASE + 0x08u)
+#define RTC_ISR            (RTC_BASE + 0x0cu)
+#define RTC_PSCLR          (RTC_BASE + 0x10u)
+#define RTC_WUTR           (RTC_BASE + 0x14u)
+#define RTC_DIV_32768      0x80000100u
+#define RTC_SUBSEC         (1u << 1)
+#define RTC_ALRME          (1u << 8)
+#define RTC_WUTE           (1u << 9)
+#define RTC_ALRMIE         (1u << 11)
+#define RTC_WUTIE          (1u << 12)
+#define RTC_ALRMF          (1u << 1)
+#define RTC_WUTWF          (1u << 2)
+#define RTC_WUTF           (1u << 3)
+#define RTC_RSF            (1u << 7)
+#define RTC_INITS          (1u << 8)
+#define RTC_INITF          (1u << 9)
+#define RTC_INIT           (1u << 10)
+
+#ifdef CONFIG_SF32_EPD_HIBERNATE
+void sf32_rtc_boot(void);
+void sf32_rtc_report(void);
+int sf32_rtc_arm(unsigned int seconds);
+void sf32_rtc_disarm(void);
+#endif
+
 #define HP_MPI1_GATE       (1u << 1)
 #define MPI1_CR            0x50041000u
 #define MPI1_SR            (MPI1_CR + 0x10u)
