@@ -40,6 +40,34 @@
 #define LP_WER             0x40040018u
 #define PMUC_CR            0x500ca000u
 #define PMUC_LXT_CR        0x500ca020u
+
+/* UM5701 3.4, SF32LB57X PMUC. Retain the SFBL's factory trim fields. */
+
+#define PMUC_VRET          (PMUC_CR + 0x14u)
+#define PMUC_VRET_MASK     (15u << 2)
+#define PMUC_VRET_RUN      (1u << 2)
+#define PMUC_BUCK2         (PMUC_CR + 0x30u)
+#define PMUC_BUCK_AUTO     0x0fu
+#define PMUC_BUCK_CNT      (0xfffu << 4)
+#define PMUC_BUCK_L_MASK   (31u << 23)
+#define PMUC_BUCK_MASK     (PMUC_BUCK_AUTO | PMUC_BUCK_CNT | PMUC_BUCK_L_MASK)
+#define PMUC_BUCK_LOW      (PMUC_BUCK_AUTO | (0x777u << 4) | (6u << 23))
+#define PMUC_HP_LDO        (PMUC_CR + 0x50u)
+#define PMUC_LP_LDO        (PMUC_CR + 0x54u)
+#define PMUC_LDO_DELAY     (63u << 10)
+#define PMUC_PERI_LDO      (PMUC_CR + 0x60u)
+#define PMUC_LDO18_EN      (1u << 0)
+#define PMUC_LDO18_PD      (1u << 2)
+#define PMUC_LDO18_RDY     (1u << 7)
+#define PMUC_HXT3          (PMUC_CR + 0x74u)
+#define PMUC_HXT_DELAY     (63u << 4)
+
+#define HP_MPI1_GATE       (1u << 1)
+#define MPI1_CR            0x50041000u
+#define MPI1_SR            (MPI1_CR + 0x10u)
+#define MPI1_EN            (1u << 0)
+#define MPI1_BUSY          (1u << 31)
+
 #define LP_TIMER           0x500c1000u
 #define LP_ISR             (LP_TIMER + 0x00)
 #define LP_ICR             (LP_TIMER + 0x04)

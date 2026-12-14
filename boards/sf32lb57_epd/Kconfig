@@ -3,3 +3,13 @@
 config SF32LB57_EPD
 	bool
 	default y
+
+config SF32_EPD_PSRAM_OFF
+	bool "Switch off unused SiP PSRAM at boot (GYD7N6 only)"
+	depends on SF32_PM && SF32LB57_EPD && ARCH_CHIP_SF32LB57GY
+	default n
+	help
+		Use only on the QFN80 EPD board with 3.3 V MPI2 NOR, no PSRAM
+		heap, display buffers or DMA clients. Disconnect SA, gate MPI1
+		and turn off VDD18. This loses all PSRAM contents and keeps it
+		off after wake. Leave disabled when porting PSRAM support.

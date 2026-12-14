@@ -98,14 +98,20 @@ static int epd_quiet(void)
   static const uint8_t floating[] =
   {
     2, 3, 4,                  /* Touch interrupt, SDA, SCL */
+    6, 7,                     /* USB detect and CHG_STATUS */
+    11,                       /* Unpowered Wi-Fi wake-to-host */
     12, 13, 14, 15, 16, 17,   /* Unpowered Wi-Fi SD1 */
+    20, 21,                   /* I2C1 has external 2.2k pull-ups R39/R40 */
+    34,                       /* Key ladder */
     45, 46, 47, 48, 49, 50,   /* Unpowered TF SD2 */
+    51,                       /* TF detect has external R56 to VDD_3V3 */
     55, 56                    /* PDM clock and data */
   };
 
   static const uint8_t low[] =
   {
     1, 5, 9, 8, 52,           /* CTP reset and rail, Wi-Fi PDN/VDD, TF VDD */
+    10,                       /* Host wake to unpowered Wi-Fi */
     53, 54, 57,               /* Frontlight, audio amplifier, microphones */
     43, 44, 42,               /* TPS PWRCOM, PWRUP and WAKEUP */
     24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 37, 38, 39, 40, 41

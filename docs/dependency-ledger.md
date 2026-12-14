@@ -187,8 +187,21 @@ bash vendor/sifli/boards/sf32lb57gy_lcd/scripts/static-check.sh "$EVIDENCE/nuttx
 | --- | --- | --- |
 | EPD 工程的 `sf32lb57-epd-gyd7n6_hcpu/ptab.json`、本机生成的 FTAB、现有 SFBL | 保留 ROM、FTAB 和 SFBL，使用引导器设置的 XIP、启动 HCLK 144 MHz、既有稳压和 Flash 时序。仅使用 main 起始处 512 KiB 与片内 SRAM0 前 128 KiB。 | 更换板卡或引导链时重新核对内存映射、分区及电源初始状态。不得把 EPD 镜像交给 LCD 下载脚本。 |
 | SiFli-SDK `drivers/cmsis/sf32lb57x/{hpsys_aon,lpsys_aon,hpsys_rcc,pmuc,gpio1,mpi}.h`、`drivers/cmsis/Include/lptim.h` | 手写必要位域。HCPU 独占 GTIM、LPTIM1、AON 唤醒线、MPI2 手动命令通道。GPIO1 的 PA18 仅在 nap 期间借用。 | 新增 RTC、GPIO、存储或多核驱动时先做资源仲裁、共享 IRQ 和 PM 回调。 |
-| SDK `drivers/hal/bf0_hal_{hpaon,lpaon,lptim,mpi,pmu,rcc}.c` 中对应流程、`middleware/system/bf0_pm.c` HCPU 路径、`drivers/Include/bf0_hal_{pinmux,rtc}.h` | 只参考寄存器操作。晶振就绪后切换低速源，保留 RC 校准回退。用片内 SRAM 中的代码降频和执行 NOR 休眠及恢复。未进行核心电压调节。 | 任何新增 XIP 外访问、DMA、外存使用或高优先级异常都需要重新审查时钟与 Flash 休眠窗口。 |
+| SDK `drivers/hal/bf0_hal_{hpaon,lpaon,lptim,mpi,pmu,rcc}.c` 中对应流程、`middleware/system/bf0_pm.c` HCPU 路径、`drivers/Include/bf0_hal_{pinmux,rtc}.h` | 只参考寄存器操作。晶振就绪后切换低速源，保留 RC 校准回退。用片内 SRAM 中的代码降频和执行 NOR 休眠及恢复。第一版沿用启动电压。第二版按下表设置保持电源和 Buck。 | 任何新增 XIP 外访问、DMA、外存使用或高优先级异常都需要重新审查时钟与 Flash 休眠窗口。 |
 | EPD 板的 `bsp_pinmux.c`、`bsp_lcd_tp.c`、`bsp_tf_card.c`、`examples/low_power_recorder/main.c` | 仅参考 V1.1 冷启动静态引脚及无 LCPU 业务时的待机请求。无在用面板、触控、文件系统、音频或无线业务。 | 先由各驱动接管资源，再把引脚和时钟控制移入各自 suspend/resume。不能把冷启动初态直接用于活动 TPS 或已挂载 TF。 |
 | OpenVela 本地 `apps/nshlib/nsh_command.c` | 修正内置命令索引 0 的查找。此配置的 sfpm 排在第一个。 | 上游含等效修正时可丢弃单行补丁。 |
 
 测试与复现见控制目录 `docs/SF32LB57-EPD-LOW-POWER.md`。应用地址的依据包含本地分区定义、编译检查与实际 NSH 启动，本轮未读回 Flash。
+
+### EPD Deep 第二轮（COM84，2026-12-14）
+
+仍仅使用原生寄存器实现。所核对的 SiFli-SDK 版本为 `bc827dcf37ec479cf7793d786896a1a8b059ef37`，与板端实际继承的 SFBL 版本分别记录。
+
+| 外部依据 | 使用范围 | 边界 |
+| --- | --- | --- |
+| `drivers/hal/bf0_hal_pmu_sf32lb57x.c:105-150,208-246`，`drivers/cmsis/sf32lb57x/pmuc.h` | VRET.VBIT、Buck H/M/L 切换、低档设置、恢复和晶振延时。关闭未用 LDO18 时保留校准字段 | 仅采用 SDK 已有的档位，未从其他型号借用电压，未覆盖工厂 trim。保留 10 ms 定时器唤醒裕量 |
+| UM5701 V0.1 第 31–32 页，DS5702 V0.2.3 表 5-4、6-1，V1.1 图纸第 3 页 | 57GYD7N6 QFN80，MPI1/SA 使用合封 PSRAM，VDD18_VOUT 供电。MPI2/SB NOR 的 VDDIOSB 接独立 3.3 V | `CONFIG_SF32_EPD_PSRAM_OFF` 仅由本板 pm defconfig 开启。全部 PSRAM 内容丢失且不恢复。使用外存前关闭选项并编写完整时钟与初始化路径 |
+| V1.1 第 3、4、6、7、10、11 页 | 空闲 I²C、TF 检测、充电状态与 Wi-Fi 唤醒线去内部偏置。PM 诊断读回外设供电开关及 I²C 偏置 | 不存在活跃的外设客户端。外设驱动启用前要接管引脚。USB RTS# 与 10 kΩ 电阻 R84 的压差负担由硬件决定 |
+| `drivers/hal/bf0_hal_mpi_psram.c:524-537,614-622`、`drivers/hal/bf0_hal_mpi.c:205-235,261-280,438-460` | 仅在诊断构建对比 MR6 DPD、SA 挂起和 LDO18 断电 | 最终固件未保留试验命令或直接写 MR6。测量来自板端直流输入，未分流测量芯片或每条支路 |
+
+第二轮实测及复现见控制目录 `docs/SF32LB57-EPD-DEEP-R2.md`。第一轮数据保留。

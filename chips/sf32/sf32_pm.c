@@ -260,7 +260,11 @@ uint32_t sf32_pm_margin(uint32_t cycles, uint32_t hz)
 {
   if ((g_mode || g_auto) && cycles > hz / (g_mode ? 50u : 16u))
     {
-      return (6u * hz + 999) / 1000;
+      /* With HXT_CR3.DLY=63 the measured path on this SFBL/RC source
+       * needs about 8 ms. Leave another 2 ms for oscillator variation.
+       */
+
+      return (10u * hz + 999) / 1000;
     }
 
   return 0;
@@ -375,6 +379,16 @@ void sf32_pm_report(void)
   printf("RCC csr=%08lx cfgr=%08lx dw=%08lx en=%08lx/%08lx\n",
          getreg32(HP_CSR), getreg32(HP_CFGR), getreg32(HP_DWCFGR),
          getreg32(HP_ENR1), getreg32(HP_ENR2));
+  printf("PWR vret=%lu buck=%lu low=%lu ldo18=%u rdy18=%u mpi1=%u "
+         "sclpull=%u sdapull=%u\n",
+         (getreg32(PMUC_VRET) & PMUC_VRET_MASK) >> 2,
+         getreg32(PMUC_BUCK2) & PMUC_BUCK_AUTO,
+         (getreg32(PMUC_BUCK2) & PMUC_BUCK_L_MASK) >> 23,
+         !!(getreg32(PMUC_PERI_LDO) & PMUC_LDO18_EN),
+         !!(getreg32(PMUC_PERI_LDO) & PMUC_LDO18_RDY),
+         !!(getreg32(HP_ENR2) & HP_MPI1_GATE),
+         !!(sf32_pinmux_pad_read(20) & SF32_PINMUX_PE),
+         !!(sf32_pinmux_pad_read(21) & SF32_PINMUX_PE));
   printf("PM hz=%lu gt=%lu irq=%lu wfi=%lu veto=%lu arr=%lu cnt=%lu "
          "lxt=%08lx acr=%08lx issr=%08lx\n",
          sf32_timer_hz(), getreg32(HP_GTIM), sf32_timer_irqs(), g_wfi,
@@ -540,9 +554,84 @@ void epd_clocks(void)
   __asm__ volatile ("dsb sy\n isb sy" ::: "memory");
 }
 
+/* The 57X PMU setup mirrors HAL_PMU_Init in bf0_hal_pmu_sf32lb57x.c.
+ * VBIT is a selector, not a voltage in volts. Enable the hardware H/M/L
+ * transitions and use the SDK's low setting and restore delays. Preserve
+ * VRET_TRIM, the high/medium settings, AON_LDO and all factory calibration.
+ */
+
+static int epd_pmu_configure(void)
+{
+  modifyreg32(PMUC_VRET, PMUC_VRET_MASK, PMUC_VRET_RUN);
+  modifyreg32(PMUC_BUCK2, PMUC_BUCK_MASK, PMUC_BUCK_LOW);
+  modifyreg32(PMUC_HP_LDO, PMUC_LDO_DELAY, 1u << 10);
+  modifyreg32(PMUC_LP_LDO, PMUC_LDO_DELAY, 1u << 10);
+  modifyreg32(PMUC_HXT3, PMUC_HXT_DELAY, PMUC_HXT_DELAY);
+  if ((getreg32(PMUC_VRET) & PMUC_VRET_MASK) != PMUC_VRET_RUN ||
+      (getreg32(PMUC_BUCK2) & PMUC_BUCK_MASK) != PMUC_BUCK_LOW)
+    {
+      return -EIO;
+    }
+
+  return OK;
+}
+
+#ifdef CONFIG_SF32_EPD_PSRAM_OFF
+/* EPD GYD7N6 (QFN80) only. MPI1/SA PSRAM uses VDD18_VOUT. MPI2/SB
+ * NOR and XIP are on the independent VDDIOSB 3.3 V board rail. This
+ * SRAM-only configuration never accesses the PSRAM initialized by SFBL.
+ * Power it down once at boot. No data retention or wake reinitialization.
+ */
+
+static int epd_psram_off(void)
+{
+  const uint32_t mask = SF32_PINMUX_FSEL_MASK | SF32_PINMUX_PE |
+                        SF32_PINMUX_PS | SF32_PINMUX_IE | SF32_PINMUX_POE;
+  const uintptr_t cs = SF32_PINMUX1_BASE + 5u * 4u;
+  bool enabled = (getreg32(HP_ENR2) & HP_MPI1_GATE) != 0;
+
+  if (enabled && (getreg32(MPI1_SR) & MPI1_BUSY) != 0)
+    {
+      return -EBUSY;
+    }
+
+  /* SA00..SA12 precede SB00. Pull CS (SA05) high before disconnecting
+   * data and clocks. Remove all SA pulls before the rail goes away.
+   */
+
+  if (getreg32(PMUC_PERI_LDO) & PMUC_LDO18_EN)
+    {
+      modifyreg32(cs, mask, SF32_PINMUX_PE | SF32_PINMUX_PS);
+    }
+
+  if (enabled)
+    {
+      modifyreg32(MPI1_CR, MPI1_EN, 0);
+    }
+
+  for (unsigned int pin = 0; pin < 13; ++pin)
+    {
+      const uintptr_t pad = SF32_PINMUX1_BASE + pin * 4u;
+      modifyreg32(pad, mask, 0);
+      if (getreg32(pad) & mask)
+        {
+          return -EIO;
+        }
+    }
+
+  putreg32(HP_MPI1_GATE, HP_ECR2);
+  modifyreg32(PMUC_PERI_LDO, PMUC_LDO18_EN, PMUC_LDO18_PD);
+  __asm__ volatile ("dsb sy" ::: "memory");
+
+  return ((getreg32(PMUC_PERI_LDO) & PMUC_LDO18_EN) ||
+          (getreg32(HP_ENR2) & HP_MPI1_GATE)) ? -EIO : OK;
+}
+#endif
+
 int sf32_pm_prepare(void)
 {
   irqstate_t flags;
+  int ret;
 
   if ((getreg32(HP_ACR) & 0x80000002u) != 0x80000002u ||
       (getreg32(HP_ISSR) & 3u) != 0)
@@ -552,6 +641,19 @@ int sf32_pm_prepare(void)
 
   flags = up_irq_save();
   epd_clocks();
+  ret = epd_pmu_configure();
+#ifdef CONFIG_SF32_EPD_PSRAM_OFF
+  if (ret == OK)
+    {
+      ret = epd_psram_off();
+    }
+#endif
+
+  if (ret < 0)
+    {
+      up_irq_restore(flags);
+      return ret;
+    }
 
   /* W1C clock gates for unused mailbox, USART2, EFUSE, AES, CRC, TRNG,
    * GP/basic timers, SECU, I2C1/2, MPI3, I2C3, USART3, GPADC and I2C4.
