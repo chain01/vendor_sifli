@@ -7,6 +7,7 @@
 #include <nuttx/clock.h>
 #include <nuttx/semaphore.h>
 #include <nuttx/signal.h>
+#include <nuttx/wqueue.h>
 #include "sf32_pinmux.h"
 #include "include/sf32_gpio.h"
 #include <stdio.h>
@@ -17,7 +18,42 @@
 #include "sf32lb57x/sf32lb57_pm.h"
 #include "sf32lb57x/sf32lb57_usart.h"
 #include "include/sf32_pm.h"
+#ifdef CONFIG_SF32_UART_DMARX
+#  include "include/sf32_serial.h"
+#  include "include/sf32_dmarx.h"
+#endif
 
+#ifdef CONFIG_SF32_UART_DMARX
+static volatile uint32_t g_paused;
+static volatile uint32_t g_resumed;
+static volatile uint32_t g_dma_busy;
+#endif
+
+static bool pause_rx(void)
+{
+#ifdef CONFIG_SF32_UART_DMARX
+  if (sf32_usart1_pm_pause() < 0)
+    {
+      g_dma_busy++;
+      return false;
+    }
+
+  g_paused++;
+#endif
+  return true;
+}
+
+static void resume_rx(void)
+{
+#ifdef CONFIG_SF32_UART_DMARX
+  sf32_usart1_pm_resume();
+  g_resumed++;
+#endif
+}
+
+static volatile uint32_t g_block;
+static volatile uint32_t g_last_isr;
+static volatile uint32_t g_last_wer;
 static volatile uint32_t g_wfi;
 static volatile uint32_t g_dpd;
 static volatile uint32_t g_veto;
@@ -68,6 +104,74 @@ struct rx_save_s
 
 static struct rx_save_s g_restore;
 static bool g_release;
+static volatile uint32_t g_keys;
+static volatile uint32_t g_untimed;
+static bool g_key_armed;
+static bool g_event_done;
+static bool g_auto_key;
+static struct work_s g_event_work;
+static unsigned int g_break_retries;
+
+/* EPD V1.1 key ladder. SF32LB57 routes the AON pins via PMUC, unlike
+ * the separate HPAON PINx_MODE fields on earlier parts. PA34 is PMU
+ * source 1, GPIO1 bank 1 bit 2. Leave the resistor ladder unbiased.
+ */
+
+#define KEY_PAD  (SF32_PINMUX1_BASE + SF32_PAD_OFFSET(34))
+#define KEY_BANK (SF32_GPIO1_BASE + SF32_GPIO_BANK_STRIDE)
+#define KEY_BIT  (1u << 2)
+
+static uint32_t g_key_pad;
+static uint32_t g_key_mode;
+
+static bool key_high(void)
+{
+#ifdef CONFIG_SF32_GPIO
+  return sf32_gpio_read(34) != 0;
+#else
+  return (getreg32(KEY_BANK + SF32_GPIO_DIR) & KEY_BIT) != 0;
+#endif
+}
+
+static void key_disarm(void)
+{
+  if (g_key_armed)
+    {
+      modifyreg32(PMUC_WER, PMUC_PA34, 0);
+      putreg32(PMUC_PA34, PMUC_WCR);
+      modifyreg32(PMUC_WKUP_MODE, PMUC_PA34_MODE, g_key_mode);
+      putreg32(g_key_pad, KEY_PAD);
+      g_key_armed = false;
+    }
+}
+
+static int key_arm(bool shutdown)
+{
+  if (g_key_armed || (getreg32(PMUC_WER) & PMUC_PA34) ||
+      (getreg32(KEY_BANK + SF32_GPIO_DOER) & KEY_BIT))
+    {
+      return -EBUSY;
+    }
+
+  g_key_pad = getreg32(KEY_PAD);
+  g_key_mode = getreg32(PMUC_WKUP_MODE) & PMUC_PA34_MODE;
+  modifyreg32(KEY_PAD, SF32_PINMUX_FSEL_MASK | SF32_PINMUX_POE |
+              SF32_PINMUX_PE | SF32_PINMUX_PS, SF32_PINMUX_IE);
+  putreg32(PMUC_PA34, PMUC_WCR);
+  modifyreg32(PMUC_WKUP_MODE, PMUC_PA34_MODE,
+              shutdown ? 0 : PMUC_PA34_RISING);
+  modifyreg32(PMUC_WER, 0, PMUC_PA34);
+  g_key_armed = true;
+  __asm__ volatile ("dsb sy" ::: "memory");
+  if (!(getreg32(PMUC_WER) & PMUC_PA34) || key_high() ||
+      (getreg32(PMUC_WSR) & PMUC_PA34))
+    {
+      key_disarm();
+      return -EBUSY;
+    }
+
+  return OK;
+}
 
 static void rx_arm(struct rx_save_s *save)
 {
@@ -106,6 +210,43 @@ static bool rx_restore(const struct rx_save_s *save)
     }
 
   return fired;
+}
+
+/* An explicit auto-key policy keeps NSH available after the first
+ * external event. A timed interrupt alone leaves the policy armed.
+ * The HP worker must never wait synchronously for BREAK to be released.
+ */
+
+static void event_restore(void *arg)
+{
+  irqstate_t flags = up_irq_save();
+
+  if (g_release)
+    {
+      if (!(getreg32(SF32_GPIO1_BASE + SF32_GPIO_DIR) & RX_BIT) &&
+          g_break_retries++ < 200 &&
+          work_queue(HPWORK, &g_event_work, event_restore, NULL,
+                     MSEC2TICK(2)) == OK)
+        {
+          up_irq_restore(flags);
+          return;
+        }
+
+      putreg32(g_restore.pad, RX_PAD);
+      putreg32(g_restore.uart, SF32LB57_USART1_CR1);
+      g_release = false;
+    }
+
+  g_event_done = false;
+  up_irq_restore(flags);
+}
+
+/* The last console TX byte can outlive the task writing it. Re-evaluate
+ * idle once it drains, even if no other task has a scheduled deadline.
+ */
+
+static void event_recheck(void *arg)
+{
 }
 
 /* The only NOR user is XIP. Send a command without an address or data
@@ -169,6 +310,21 @@ uint32_t aon_sleep(uint32_t mode, uint32_t wake)
   uint32_t status;
   uint32_t tries = 100000;
 
+  /* The last XIP line fill can still be in flight when we branch
+   * here. Drain in SRAM: a one-shot busy check in flash is sensitive
+   * to code alignment and can miss an entire sleep opportunity.
+   */
+
+  while (getreg32(MPI2_SR) & MPI2_BUSY)
+    {
+      if (--tries == 0)
+        {
+          g_block = 5;
+          return 0;
+        }
+    }
+
+  tries = 100000;
   putreg32(acr | 1u, HP_ACR);
   while ((getreg32(HP_ACR) & (1u << 30)) == 0)
     {
@@ -185,7 +341,7 @@ uint32_t aon_sleep(uint32_t mode, uint32_t wake)
   putreg32(1u, NVIC_IRQ_ENABLE(0));
   if ((getreg32(LP_ISR) & (LP_OF | LP_OF_WAKE)) == 0)
     {
-      bool dpd = mode == 2 && (getreg32(MPI2_SR) & MPI2_BUSY) == 0;
+      bool dpd = mode == 2;
       if (dpd)
         {
           putreg32((ccr & ~0x3fffffu) | 1u, MPI2_CCR1);
@@ -243,6 +399,10 @@ uint32_t aon_sleep(uint32_t mode, uint32_t wake)
     }
 
   status = getreg32(HP_WSR);
+  if (g_key_armed)
+    {
+      status |= getreg32(PMUC_WSR) & PMUC_PA34;
+    }
   putreg32(1u, NVIC_IRQ_CLEAR(0));
   putreg32(wer, HP_WER);
   putreg32(HP_WAKE_CLEAR | wake, HP_WCR);
@@ -256,15 +416,21 @@ uint32_t aon_sleep(uint32_t mode, uint32_t wake)
  * against GTIM before dispatch. A short remainder uses normal WFI.
  */
 
+static uint32_t minimum_idle(uint32_t hz)
+{
+  return hz / (g_mode ? 100u : 20u);
+}
+
 uint32_t sf32_pm_margin(uint32_t cycles, uint32_t hz)
 {
-  if ((g_mode || g_auto) && cycles > hz / (g_mode ? 50u : 16u))
+  uint32_t restore = (10u * hz + 999) / 1000;
+  if ((g_mode || g_auto) && cycles > minimum_idle(hz) + restore)
     {
       /* With HXT_CR3.DLY=63 the measured path on this SFBL/RC source
        * needs about 8 ms. Leave another 2 ms for oscillator variation.
        */
 
-      return (10u * hz + 999) / 1000;
+      return restore;
     }
 
   return 0;
@@ -279,6 +445,9 @@ static void sf32_idle(enum pm_state_e state)
   uint32_t count;
   bool receive = false;
   bool notify = false;
+  bool automatic = g_auto_key;
+  bool event = g_mode == 4 || automatic;
+  bool pending = false;
   struct rx_save_s rx;
 
   if (state == PM_NORMAL)
@@ -296,7 +465,7 @@ static void sf32_idle(enum pm_state_e state)
   pri = getbasepri();
   setbasepri(0);
 
-  mode = g_mode == 3 ? 2 : g_mode;
+  mode = g_mode >= 3 ? 2 : g_mode;
   if (!mode && g_auto && !g_release)
     {
       mode = 2;
@@ -305,25 +474,53 @@ static void sf32_idle(enum pm_state_e state)
   arr = getreg32(LP_ARR);
   count = getreg32(LP_CNT);
 
-  if (mode && sf32_alarm_active() &&
-      state >= (mode == 2 ? PM_SLEEP : PM_STANDBY) &&
-      (getreg32(SF32LB57_USART1_ISR) & SF32LB57_USART_ISR_TC) &&
-      (getreg32(HP_ISSR) & 3u) == 0 &&
-      (getreg32(HP_WER) & ~(HP_WAKE_TIMER | HP_WAKE_GPIO)) == 0 &&
-      (getreg32(MPI2_SR) & MPI2_BUSY) == 0 &&
-      (getreg32(LP_CR) & LP_ENABLE) && arr > count &&
-      arr - count > sf32_timer_hz() / (g_mode ? 100u : 20u) &&
-      (getreg32(NVIC_IRQ_ENABLE(0)) & 1u) == 0)
+  bool enter = false;
+  if (mode && !g_event_done && sf32_alarm_ready(event) &&
+      arr > count && arr - count > minimum_idle(sf32_timer_hz()))
+    {
+      uint32_t isr = getreg32(SF32LB57_USART1_ISR);
+      uint32_t wer = getreg32(HP_WER);
+      g_last_isr = isr;
+      g_last_wer = wer;
+      g_block =
+#ifdef CONFIG_SF32_EPD_PSRAM_KEEP
+                !sf32_pm_psram_ready() ? 9 :
+#endif
+                state < (mode == 2 ? PM_SLEEP : PM_STANDBY) ? 1 :
+                !(isr & SF32LB57_USART_ISR_TC) ? 2 :
+                (getreg32(HP_ISSR) & 3u) ? 3 :
+                (wer & ~(HP_WAKE_TIMER | HP_WAKE_GPIO)) ? 4 :
+                !(getreg32(LP_CR) & LP_ENABLE) ? 6 :
+                (getreg32(NVIC_IRQ_ENABLE(0)) & 1u) ? 7 :
+                !pause_rx() ? 8 : 0;
+      enter = g_block == 0;
+    }
+
+  if (enter)
     {
       uint32_t start = getreg32(HP_GTIM);
-      receive = g_mode == 3 && !(getreg32(GPIO_IER) & RX_BIT);
+      receive = (event || g_mode == 3) && !(getreg32(GPIO_IER) & RX_BIT);
+      if (event && !sf32_alarm_ready(false))
+        {
+          g_untimed++;
+        }
+
       if (receive)
         {
           rx_arm(&rx);
         }
 
-      g_status = aon_sleep(mode, HP_WAKE_TIMER |
-                          (receive ? HP_WAKE_GPIO : 0));
+      if (event && (key_high() || (getreg32(PMUC_WSR) & PMUC_PA34)))
+        {
+          pending = true;
+          g_status = PMUC_PA34;
+        }
+      else
+        {
+          g_status = aon_sleep(mode, HP_WAKE_TIMER |
+                              (receive ? HP_WAKE_GPIO : 0));
+        }
+      resume_rx();
       if (receive)
         {
           notify = rx_restore(&rx) || (g_status & HP_WAKE_GPIO);
@@ -339,9 +536,25 @@ static void sf32_idle(enum pm_state_e state)
           g_rx++;
         }
 
+      if (event && (g_status & PMUC_PA34))
+        {
+          g_keys++;
+          key_disarm();
+          notify = true;
+        }
+
+      if (event && notify)
+        {
+          g_event_done = true;
+        }
+
       if (!(g_status & (HP_WAKE_TIMER | HP_WAKE_GPIO)) && !notify)
         {
           g_aborted++;
+        }
+      else if (pending)
+        {
+          /* A key was latched before WFI. Do not count a phantom sleep. */
         }
       else if (mode == 2)
         {
@@ -363,7 +576,21 @@ static void sf32_idle(enum pm_state_e state)
 
   setbasepri(pri);
   __asm__ volatile ("msr primask, %0" :: "r"(mask) : "memory");
-  if (notify)
+  if (notify && automatic)
+    {
+      key_disarm();
+      g_auto_key = false;
+      g_auto = false;
+      pm_stay(PM_IDLE_DOMAIN, PM_IDLE);
+      g_break_retries = 0;
+      if (!g_release ||
+          work_queue(HPWORK, &g_event_work, event_restore, NULL,
+                     MSEC2TICK(2)) < 0)
+        {
+          event_restore(NULL);
+        }
+    }
+  else if (notify)
     {
       nxsem_post(&g_nap);
     }
@@ -408,7 +635,18 @@ int rtc_powerdown(void)
     }
 }
 
-int sf32_pm_hibernate(unsigned int seconds)
+static bool rails_parked(void)
+{
+  const uintptr_t lo = SF32_GPIO1_BASE;
+  const uintptr_t hi = lo + SF32_GPIO_BANK_STRIDE;
+
+  return (getreg32(lo + SF32_GPIO_DOER) & EPD_HOLD1) == EPD_HOLD1 &&
+         (getreg32(hi + SF32_GPIO_DOER) & EPD_HOLD2) == EPD_HOLD2 &&
+         !(getreg32(lo + SF32_GPIO_DOR) & EPD_HOLD1) &&
+         !(getreg32(hi + SF32_GPIO_DOR) & EPD_HOLD2);
+}
+
+static int hibernate(unsigned int seconds, bool key)
 {
   irqstate_t flags;
   uint32_t mask;
@@ -432,18 +670,93 @@ int sf32_pm_hibernate(unsigned int seconds)
       return -EBUSY;
     }
 
+  /* Temporarily remove just the interactive console's lock. The greedy
+   * governor sees all named locks. Drivers can veto PM_SLEEP even with
+   * no locks held. As for pm_idle, restore their state on every return.
+   * This headless profile has no mounted storage or active display.
+   */
+
+  pm_relax(PM_IDLE_DOMAIN, PM_IDLE);
+  if (pm_checkstate(PM_IDLE_DOMAIN) != PM_SLEEP)
+    {
+      ret = -EBUSY;
+      goto relock;
+    }
+
+  ret = pm_changestate(PM_IDLE_DOMAIN, PM_SLEEP);
+  if (ret != OK)
+    {
+      ret = -EBUSY;
+      goto restore;
+    }
+
+  /* Retain only the validated power-off levels. A future display or
+   * storage client must finish its own shutdown before reaching here.
+   */
+
+  if (!rails_parked())
+    {
+      ret = -EBUSY;
+      goto restore;
+    }
+
+  if (key)
+    {
+      ret = key_arm(true);
+      if (ret < 0)
+        {
+          goto restore;
+        }
+    }
+
   ret = sf32_rtc_arm(seconds);
   if (ret == OK)
     {
       __asm__ volatile ("mrs %0, primask\n cpsid i\n dsb sy\n isb sy"
                         : "=r"(mask) :: "memory");
-      ret = rtc_powerdown();
+      if ((key && (key_high() || (getreg32(PMUC_WSR) & PMUC_PA34))) ||
+          !pause_rx())
+        {
+          ret = -EBUSY;
+        }
+      else
+        {
+          ret = rtc_powerdown();
+          resume_rx();
+        }
+
       __asm__ volatile ("msr primask, %0" :: "r"(mask) : "memory");
       sf32_rtc_disarm();
     }
 
+  key_disarm();
+restore:
+  pm_changestate(PM_IDLE_DOMAIN, PM_RESTORE);
+relock:
+  pm_stay(PM_IDLE_DOMAIN, PM_IDLE);
   up_irq_restore(flags);
   return ret;
+}
+
+int sf32_pm_hibernate(unsigned int seconds)
+{
+  return hibernate(seconds, false);
+}
+
+int sf32_pm_hibernate_key(unsigned int seconds)
+{
+  return hibernate(seconds, true);
+}
+#endif
+
+#ifdef CONFIG_SF32_EPD_PSRAM_KEEP
+bool sf32_pm_psram_ready(void)
+{
+  uint32_t ldo = PMUC_LDO18_EN | PMUC_LDO18_RDY;
+  return (getreg32(PMUC_PERI_LDO) & ldo) == ldo &&
+         (getreg32(HP_ENR2) & HP_MPI1_GATE) &&
+         (getreg32(MPI1_CR) & MPI1_EN) &&
+         !(getreg32(MPI1_SR) & MPI1_BUSY);
 }
 #endif
 
@@ -470,6 +783,23 @@ void sf32_pm_report(void)
          sf32_timer_hz(), getreg32(HP_GTIM), sf32_timer_irqs(), g_wfi,
          g_veto, getreg32(LP_ARR), getreg32(LP_CNT), getreg32(PMUC_LXT_CR),
          getreg32(HP_ACR), getreg32(HP_ISSR));
+#ifdef CONFIG_SF32_UART_DMARX
+  struct sf32_usart_stats_s stats;
+  struct sf32_dmarx_stats_s dma;
+
+  sf32_usart1_stats(&stats);
+  sf32_dmarx_stats(&dma);
+  printf("DMA bytes=%lu ore=%lu fe=%lu drop=%lu over=%lu fullring=%lu "
+         "dmaerr=%lu half=%lu full=%lu paused=%lu resumed=%lu busy=%lu\n",
+         stats.dmarx_bytes, stats.ore, stats.fe, stats.dmarx_dropped,
+         stats.dmarx_overwrite, stats.dmarx_ringfull, dma.errors, dma.half,
+         dma.full, g_paused, g_resumed, g_dma_busy);
+#endif
+  printf("GATE block=%lu uart=%08lx hwake=%08lx\n",
+         g_block, g_last_isr, g_last_wer);
+  printf("KEY count=%lu untimed=%lu armed=%d pad=%08lx mode=%08lx\n",
+         g_keys, g_untimed, g_key_armed, getreg32(KEY_PAD),
+         getreg32(PMUC_WKUP_MODE));
   printf("AON ready=%d light=%lu deep=%lu wakes=%lu wsr=%08lx "
          "slept=%lu pmr=%lu cr=%lx dpd=%lu rx=%lu abort=%lu auto=%d\n",
          g_ready, g_light, g_deep, g_wakes, g_status, g_slept,
@@ -489,10 +819,16 @@ int sf32_pm_auto(bool enable)
 {
   irqstate_t flags = up_irq_save();
 
-  if (!g_ready || g_mode)
+  if (!g_ready || g_mode || g_event_done || g_release)
     {
       up_irq_restore(flags);
       return -EBUSY;
+    }
+
+  if (g_auto_key)
+    {
+      key_disarm();
+      g_auto_key = false;
     }
 
   if (enable != g_auto)
@@ -513,21 +849,75 @@ int sf32_pm_auto(bool enable)
   return OK;
 }
 
+int sf32_pm_auto_key(void)
+{
+  irqstate_t flags = up_irq_save();
+  int ret = -EBUSY;
+
+  if (g_ready && !g_mode && !g_release && !g_event_done && !g_auto_key &&
+      !(getreg32(GPIO_IER) & RX_BIT) &&
+      !(getreg32(NVIC_IRQ_ENABLE(0)) & 1u) &&
+      !(getreg32(HP_WER) & ~(HP_WAKE_TIMER | HP_WAKE_GPIO)))
+    {
+      ret = key_arm(false);
+      if (ret == OK)
+        {
+          ret = work_queue(HPWORK, &g_event_work, event_recheck, NULL,
+                           MSEC2TICK(40));
+          if (ret == OK)
+            {
+              if (!g_auto)
+                {
+                  pm_relax(PM_IDLE_DOMAIN, PM_IDLE);
+                }
+
+              g_auto = true;
+              g_auto_key = true;
+            }
+          else
+            {
+              key_disarm();
+            }
+        }
+    }
+
+  up_irq_restore(flags);
+  return ret;
+}
+
 int sf32_pm_window(unsigned int mode)
 {
   irqstate_t flags;
   int ret = OK;
 
-  if (!g_ready || mode > 3)
+  if (!g_ready || mode > 4)
     {
       return -EINVAL;
     }
 
   flags = up_irq_save();
-  if (mode && g_mode)
+  if (mode && (g_mode || g_release || g_auto_key || g_event_done))
     {
       up_irq_restore(flags);
       return -EBUSY;
+    }
+
+  if (mode == 4)
+    {
+      if ((getreg32(GPIO_IER) & RX_BIT) ||
+          (getreg32(NVIC_IRQ_ENABLE(0)) & 1u) ||
+          (getreg32(HP_WER) & ~(HP_WAKE_TIMER | HP_WAKE_GPIO)))
+        {
+          up_irq_restore(flags);
+          return -EBUSY;
+        }
+
+      ret = key_arm(false);
+      if (ret < 0)
+        {
+          up_irq_restore(flags);
+          return ret;
+        }
     }
 
   if (mode)
@@ -542,10 +932,24 @@ int sf32_pm_window(unsigned int mode)
           pm_stay(PM_IDLE_DOMAIN, PM_STANDBY);
         }
 
+      if (mode == 4 && pm_checkstate(PM_IDLE_DOMAIN) != PM_SLEEP)
+        {
+          if (!g_auto)
+            {
+              pm_stay(PM_IDLE_DOMAIN, PM_IDLE);
+            }
+
+          key_disarm();
+          up_irq_restore(flags);
+          return -EBUSY;
+        }
+
       g_window_start = g_deep + g_light;
     }
   else if (g_mode)
     {
+      key_disarm();
+      g_event_done = false;
       if (g_mode == 1)
         {
           pm_relax(PM_IDLE_DOMAIN, PM_STANDBY);
@@ -556,7 +960,8 @@ int sf32_pm_window(unsigned int mode)
           pm_stay(PM_IDLE_DOMAIN, PM_IDLE);
         }
 
-      if (g_window_start == g_deep + g_light)
+      if (g_window_start == g_deep + g_light &&
+          !(g_mode == 4 && (g_status & PMUC_PA34)))
         {
           ret = -EAGAIN;
         }
@@ -567,18 +972,18 @@ int sf32_pm_window(unsigned int mode)
   return ret;
 }
 
-int sf32_pm_nap(unsigned int ms)
+static int event_wait(unsigned int ms, unsigned int mode)
 {
   int ret;
   int status;
 
-  ret = sf32_pm_window(3);
+  ret = sf32_pm_window(mode);
   if (ret < 0)
     {
       return ret;
     }
 
-  ret = nxsem_tickwait(&g_nap, MSEC2TICK(ms));
+  ret = ms ? nxsem_tickwait(&g_nap, MSEC2TICK(ms)) : nxsem_wait(&g_nap);
   status = sf32_pm_window(0);
   nxsem_trywait(&g_nap);
 
@@ -604,8 +1009,18 @@ int sf32_pm_nap(unsigned int ms)
   return ret == -ETIMEDOUT || ret == OK ? status : ret;
 }
 
-/* This EPD configuration has no running LCPU application, PSRAM clients
- * or DMA. The EPD bootloader leaves both DLLs enabled. Move SYS first,
+int sf32_pm_nap(unsigned int ms)
+{
+  return ms ? event_wait(ms, 3) : -EINVAL;
+}
+
+int sf32_pm_park(unsigned int timeout_ms)
+{
+  return event_wait(timeout_ms, 4);
+}
+
+/* No LCPU application or external heap is active during this switch.
+ * The EPD bootloader leaves both DLLs enabled. Move SYS first,
  * then both memory clocks to 48 MHz before disabling their old sources.
  * The switch executes entirely from SRAM. The low-speed timer is already
  * running. The console keeps an independent HXT48 root at 1 Mbaud.

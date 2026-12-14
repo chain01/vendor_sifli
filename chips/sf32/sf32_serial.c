@@ -656,7 +656,7 @@ static void sf32_dmarx_deliver(struct uart_dev_s *dev, bool from_rxint)
 {
   struct uart_buffer_s *rxbuf = &dev->recv;
   uint32_t wraps;
-  uint32_t pos = sf32_dmarx_position(&wraps);
+  uint32_t pos;
   uint32_t dma_size = 0;
   const uint8_t *dma_base = sf32_dmarx_buffer(&dma_size);
   uint32_t produced;
@@ -675,7 +675,12 @@ static void sf32_dmarx_deliver(struct uart_dev_s *dev, bool from_rxint)
       return;
     }
 
-  /* sf32_dmarx_position() already returns the advance in bytes. */
+  /* Serialize the producer snapshot with consumption. A DMA or IDLE
+   * IRQ must not advance the consumer between the two reads.
+   */
+
+  flags = uart_spinlock(dev, false);
+  pos = sf32_dmarx_position(&wraps);
   produced = wraps + pos;
   available = produced - g_dmarx_delivered;
 
@@ -689,8 +694,6 @@ static void sf32_dmarx_deliver(struct uart_dev_s *dev, bool from_rxint)
       g_dmarx_delivered = produced - dma_size;
       available = dma_size;
     }
-
-  flags = uart_spinlock(dev, false);
 
   /* Copy at most one slice per call.  The rest stays in the DMA buffer and is
    * picked up when the tty layer asks for more input (sf32_rxint(true)), which
@@ -1193,6 +1196,48 @@ void sf32_usart1_dma_event(void)
 {
   sf32_dmarx_deliver(&CONSOLE_DEV, false);
 }
+
+#ifdef CONFIG_SF32_PM
+/* Called with IRQ delivery masked. The channel remains configured so
+ * that CNDTR, circular-buffer contents and consumer offsets survive.
+ * Stop the request first, then recheck for a byte racing the transition.
+ */
+
+int sf32_usart1_pm_pause(void)
+{
+  struct sf32_usart_s *priv = SF32_USART1;
+  uint32_t cr3 = sf32_getreg(priv, SF32LB57_USART_CR3_OFFSET);
+  uint32_t laps;
+  uint32_t pos;
+  uint32_t busy = SF32LB57_USART_ISR_BUSY | SF32LB57_USART_ISR_RXNE |
+                  SF32LB57_USART_ISR_ORE | SF32LB57_USART_ISR_IDLE;
+
+  if (!(cr3 & SF32_UART_CR3_DMAR) ||
+      CONSOLE_DEV.recv.head != CONSOLE_DEV.recv.tail ||
+      (sf32_getreg(priv, SF32LB57_USART_ISR_OFFSET) & busy))
+    {
+      return -EBUSY;
+    }
+
+  sf32_putreg(priv, SF32LB57_USART_CR3_OFFSET, cr3 & ~SF32_UART_CR3_DMAR);
+  __asm__ volatile ("dsb sy" ::: "memory");
+  pos = sf32_dmarx_position(&laps);
+  if (pos + laps != g_dmarx_delivered ||
+      (sf32_getreg(priv, SF32LB57_USART_ISR_OFFSET) & busy))
+    {
+      sf32_putreg(priv, SF32LB57_USART_CR3_OFFSET, cr3);
+      return -EBUSY;
+    }
+
+  return OK;
+}
+
+void sf32_usart1_pm_resume(void)
+{
+  modifyreg32(SF32LB57_USART1_BASE + SF32LB57_USART_CR3_OFFSET, 0,
+              SF32_UART_CR3_DMAR);
+}
+#endif
 #endif
 
 void sf32_usart1_stats_reset(void)

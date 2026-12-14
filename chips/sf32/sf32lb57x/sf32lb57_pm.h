@@ -69,6 +69,11 @@
 #define PMUC_WER           (PMUC_CR + 0x04u)
 #define PMUC_WSR           (PMUC_CR + 0x08u)
 #define PMUC_RTC           (1u << 16)
+#define PMUC_WCR           (PMUC_CR + 0x0cu)
+#define PMUC_WKUP_MODE     (PMUC_CR + 0x9cu)
+#define PMUC_PA34          (1u << 1)
+#define PMUC_PA34_MODE     (3u << 2)
+#define PMUC_PA34_RISING   (2u << 2)
 #define PMUC_PRSR1         (PMUC_CR + 0xa4u)
 #define PMUC_PRSR2         (PMUC_CR + 0xa8u)
 #define PMUC_PRCR1         (PMUC_CR + 0xacu)
@@ -129,7 +134,7 @@ void sf32_rtc_disarm(void);
 #define LP_MAX             0xff0000u
 
 uint32_t sf32_pm_margin(uint32_t cycles, uint32_t hz);
-bool sf32_alarm_active(void);
+bool sf32_alarm_ready(bool events);
 uint32_t sf32_timer_hz(void);
 uint32_t sf32_timer_irqs(void);
 

@@ -134,6 +134,10 @@ void sf32_usart1_stats(FAR struct sf32_usart_stats_s *out);
  */
 
 void sf32_usart1_dma_event(void);
+#ifdef CONFIG_SF32_PM
+int sf32_usart1_pm_pause(void);
+void sf32_usart1_pm_resume(void);
+#endif
 #endif
 
 /* Clear the counters and the timing baselines (start of a measurement). */

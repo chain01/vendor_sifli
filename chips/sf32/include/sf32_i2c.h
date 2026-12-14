@@ -125,7 +125,12 @@ extern "C"
  * expected; the readbacks are stored in *state for the caller to log.
  */
 
+#ifdef CONFIG_SF32LB57_EPD
+int sf32_epd_i2c_initialize(void);
+int sf32_epd_i2c_read(uint8_t addr, uint8_t reg, uint8_t *value);
+#else
 int sf32_i2c1_init(uint32_t baud, struct sf32_i2c_state_s *state);
+#endif
 
 #ifdef __cplusplus
 }

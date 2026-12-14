@@ -50,15 +50,17 @@ if(CONFIG_SF32_UART_TEST)
   list(APPEND SRCS sf32_uarttest.c)
 endif()
 
-# M2-A2: I2C1 master.  Step 1 is clock/pin/timing only; the transaction state
-# machine is added with the next commit.
+# The EPD has a crystal on the LCD board's I2C pads.
 
 if(CONFIG_SF32_I2C)
-  list(APPEND SRCS sf32_i2c.c)
+  if(CONFIG_SF32LB57_EPD)
+    list(APPEND SRCS sf32_epd_i2c.c)
+  else()
+    list(APPEND SRCS sf32_i2c.c)
+  endif()
 endif()
 
-# USART1 receive by circular DMA (batch C).  Default off and not yet wired to
-# the NuttX serial ring: see the Kconfig help.
+# USART1 circular DMA, delivered on IDLE, half and full interrupts.
 
 if(CONFIG_SF32_UART_DMARX)
   list(APPEND SRCS sf32_dmarx.c)
@@ -83,6 +85,10 @@ endif()
 
 if(CONFIG_SF32_PM)
   list(APPEND SRCS sf32_pm.c)
+endif()
+
+if(CONFIG_SF32_EPD_CALENDAR)
+  list(APPEND SRCS sf32_calendar.c)
 endif()
 
 if(CONFIG_SF32_EPD_HIBERNATE)

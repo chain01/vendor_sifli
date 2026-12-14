@@ -31,7 +31,7 @@ struct sf32_dmarx_stats_s
 int  sf32_dmarx_start(uint32_t size);
 void sf32_dmarx_stop(void);
 
-/* Byte index the DMA has produced so far, plus the wrap counter.  A consumer
+/* Byte index in this lap, plus the byte base of completed laps.  A consumer
  * must use both: the index alone cannot tell "caught up" from "lapped".
  */
 

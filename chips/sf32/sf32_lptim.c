@@ -31,6 +31,9 @@ static uint32_t g_last;
 static uint64_t g_cycles;
 static volatile uint32_t g_irqs;
 static bool g_armed;
+#ifdef CONFIG_SF32_PM
+static bool g_early;
+#endif
 static clock_t g_deadline;
 
 /* All accesses to the 64-bit extension run with interrupts masked.
@@ -167,10 +170,14 @@ static void program(void)
     }
 
 #ifdef CONFIG_SF32_PM
-  if (g_armed)
-    {
-      limit -= sf32_pm_margin(limit, g_hz);
-    }
+  /* Only this exact hardware shot can spend the recovery budget.
+   * An alarm set before PM was enabled, or the final remainder after
+   * an early IRQ, must never be used for a clock-stopping idle.
+   */
+
+  uint32_t margin = g_armed ? sf32_pm_margin(limit, g_hz) : 0;
+  g_early = margin != 0;
+  limit -= margin;
 #endif
 
   putreg32(LP_OF | LP_OF_WAKE, LP_IER);
@@ -283,7 +290,13 @@ uint32_t sf32_timer_irqs(void)
  * rollover alarm must not suspend the interactive console.
  */
 
-bool sf32_alarm_active(void)
+#ifdef CONFIG_SF32_PM
+bool sf32_alarm_ready(bool events)
 {
-  return g_armed;
+  /* No scheduler deadline: the long GTIM maintenance alarm remains
+   * enabled. Only a client with a separate wake source can opt in.
+   */
+
+  return g_armed ? g_early : events;
 }
+#endif

@@ -42,10 +42,14 @@
  * Pre-processor Definitions
  ****************************************************************************/
 
-#define SF32_GPIO1_PA_PINS   32
+#ifdef CONFIG_SF32LB57_EPD
+#  define SF32_GPIO1_PA_PINS   58
+#else
+#  define SF32_GPIO1_PA_PINS   32
+#endif
 
 #define SF32_GPIO_REG(pin, offset) \
-  (SF32_GPIO1_BASE + SF32_GPIO_PA_BANK * SF32_GPIO_BANK_STRIDE + (offset))
+  (SF32_GPIO1_BASE + ((pin) / 32) * SF32_GPIO_BANK_STRIDE + (offset))
 
 /****************************************************************************
  * Private Functions
@@ -67,7 +71,7 @@ int sf32_gpio_read(unsigned int pin)
       return -ENODEV;
     }
 
-  return (getreg32(SF32_GPIO_REG(pin, SF32_GPIO_DIR)) >> pin) & 1u;
+  return (getreg32(SF32_GPIO_REG(pin, SF32_GPIO_DIR)) >> (pin % 32)) & 1u;
 }
 
 int sf32_gpio_output(unsigned int pin, bool level)
@@ -79,7 +83,7 @@ int sf32_gpio_output(unsigned int pin, bool level)
       return -ENODEV;
     }
 
-  bit = 1u << pin;
+  bit = 1u << (pin % 32);
 
   /* Set the level first, then enable the driver: enabling first would put a
    * stale DOR value on the pad for as long as the two writes take.
@@ -110,6 +114,6 @@ int sf32_gpio_input(unsigned int pin)
       return -ENODEV;
     }
 
-  putreg32(1u << pin, SF32_GPIO_REG(pin, SF32_GPIO_DOECR));
+  putreg32(1u << (pin % 32), SF32_GPIO_REG(pin, SF32_GPIO_DOECR));
   return OK;
 }

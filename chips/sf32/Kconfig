@@ -121,11 +121,9 @@ config SF32_UART_DMARX
 		notifications, and a wrap counter so the consumer can tell "caught up"
 		from "the producer lapped me".
 
-		STATUS: the register programming and the interrupt path exist, but this
-		is NOT yet verified on the board and does not deliver into the NuttX
-		serial ring.  Enabling it detaches nothing from the console - it is a
-		step towards the DMA receive path, not a finished one.  Leave it off
-		for anything that is not a DMA bring-up image.
+		Short packets use the IDLE interrupt. PM checks both the DMA
+		producer and the tty queue before gating the request. RX is
+		unavailable during deep sleep; use BREAK with park/nap.
 
 config SF32_UART_DMARX_SLICE
 	int "Bytes moved per delivery slice"
@@ -152,7 +150,8 @@ config SF32_GPIO
 	default n
 	depends on ARCH_CHIP_SF32LB57
 	---help---
-		Compiles the minimal PA-bank GPIO access (include/sf32_gpio.h) and
+		EPD uses both banks for the key input and PM-aware I2C bus.
+		LCD compiles the PA-bank GPIO access (include/sf32_gpio.h) and
 		makes the board take ownership of its M2-A1 pads: PA21 as the
 		AW9523 interrupt input with pull-up, and PA22/PA23 held as GPIO
 		inputs until the I2C1 controller routing is programmed.
@@ -162,15 +161,18 @@ config SF32_GPIO
 		configuration cannot mistake this for finished GPIO support.
 
 config SF32_I2C
-	bool "SF32 I2C1 master (M2-A2)"
+	bool "SF32 I2C1 master"
+	depends on !SF32LB57_EPD || (SF32_PM && SF32_GPIO && I2C && I2C_DRIVER && !I2C_RESET)
 	default n
 	depends on ARCH_CHIP_SF32LB57
 	---help---
-		Brings I2C1 up: HPSYS clock gate, controller reset, PA22/PA23
+		EPD: idle-gated master on PA20/PA21 with a named PM lock,
+		7-bit standard-mode transfers and repeated START.
+		LCD: brings I2C1 up: clock gate, controller reset, PA22/PA23
 		routing and the 100 kHz timing, with a readback check on every
 		programmed value.
 
-		Step 1 only: no START, address or data phase yet.  Enabling this
+		LCD step 1 only: no START, address or data phase yet.  Enabling this
 		option proves the block is clocked and correctly programmed, not
 		that I2C transfers work.
 
@@ -204,10 +206,11 @@ config SF32_LPTIM
 config SF32_PM
 	bool "SF32LB57 HCPU low-power idle"
 	depends on PM && ARCH_IDLE_CUSTOM && SF32_LPTIM && !SMP
-	depends on SF32LB57_EPD && !SF32_UART_DMARX && !SF32_I2C && !SF32_GPIO
+	depends on SF32LB57_EPD && SCHED_HPWORK
 	depends on !ARCH_PERF_EVENTS && SF32_USART1_BAUD = 1000000
 	help
 		Route the idle thread through the NuttX power governor. This
-		implementation assumes an HCPU-only board without active DMA.
+		implementation accepts USART1 circular RX DMA on an HCPU-only
+		board. Transfer sources must be quiescent before XIP is suspended.
 
 endif # ARCH_CHIP_CUSTOM

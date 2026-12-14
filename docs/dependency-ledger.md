@@ -217,3 +217,22 @@ bash vendor/sifli/boards/sf32lb57gy_lcd/scripts/static-check.sh "$EVIDENCE/nuttx
 | EPD 工程 `src/boards/board_service.c:252-283`、`boards/sf32lb57-epd-gyd7n6/bsp_pinmux.c:53-90`，UM5701 §5.13 | 参考合封 NOR 休眠与 GPIO 保持做法。从 SRAM 向 MPI2 发 B9，保持 SB 组和 PA01、05、08–10、42–44、52–54、57，释放 LDO18 放电。唤醒后由引导链恢复 XIP，板级输出设置好再解除保持。| 不把本板 3.3 V 常供 NOR 当可关断电源。引导链、封装或外设改变后必须复核。 |
 
 控制目录复现与证据见 `docs/SF32LB57-EPD-RTC-R3.md`。
+
+### EPD 事件深睡、外设与 PSRAM 保留（COM84，2026-12-14，R4）
+
+沿用既有启动链和 LXT32。新增实现通过 NuttX PM、I²C、work_queue、信号量和原生寄存器完成。未链接 SDK HAL、RT-Thread 或蓝牙库，未修改 NuttX 内核及 SDK 源码。
+
+| 对照依据 | 资源与实现 | 本轮限制 |
+| --- | --- | --- |
+| NuttX `drivers/power/pm/{pm_idle,pm_changestate,pm_activity}.c`、`drivers/power/pm/Kconfig` | LPTIM1 当前定时记录是否已扣除恢复时间，GTIM 绝对截止时间决定何时派发。复用 greedy governor、命名锁、PM_SLEEP 驱动准备与 PM_RESTORE。打开 PM_PROCFS 和 PM_STAT | 限单核与无挂载设备。Hibernate 为显式请求，仍独占 WUT。应用保存、文件同步和看门狗需单独接入 |
+| SDK `drivers/hal/bf0_hal_pmu_sf32lb57x.c:154–187`、`drivers/Include/bf0_hal_aon.h:56,116–123`、`drivers/cmsis/sf32lb57x/pmuc.h`，EPD 工程 `src/boards/{board_pm,board_service}.c` | PA34 对应 PMU 索引 1，Deep 用上升沿，Hibernate 用高电平。PA18 BREAK 作为 Deep 的独立唤醒通道，UART 恢复后由高优先级工作队列收尾 | 仅在显式请求时占用 PA34。未完成实体按键与 ADC 分键验证。BREAK 不能从 Hibernate 开机 |
+| SDK `drivers/hal/bf0_hal_i2c.c:1193–1287,1483`、`drivers/cmsis/sf32lb57x/{i2c,dmac}.h`、EPD 工程 `boards/sf32lb57-epd-gyd7n6/bsp_pinmux.c:106–107` | PA20/21 原生 I²C1，100 kHz，串行化访问和 PM_IDLE 命名锁，事务后恢复低功耗状态。UART1 DMA RX 在时钟切换前暂停请求并核对生产与消费位置 | U7 只读寄存器与串口回显验证，不覆盖其他设备、电气时序极限及持续满速收发 |
+| UM5701 V0.1、V1.1 第 3 页、R2 所列 MPI1 资料 | `pm` 从启动关闭 MPI1 与 VDD18。`pmram` 依赖本板现有 SFBL 对 PSRAM 的初始化，维持供电和 MPI1，保留测试区 0x60800000 起 1 MiB | 无外存堆栈、外存堆、缓存一致性或显示 DMA 用户。未写 MR6。保留版禁用 Hibernate。不得将测试区用于有效业务数据 |
+
+控制目录复现与证据见 `docs/SF32LB57-EPD-PM-R4.md`。
+
+### EPD 日历扩展配置 `pmrtc`（COM84，R4）
+
+在 `pm` 基础上单独启用 NuttX `RTC_DATETIME`、`RTC_DRIVER` 与 `RTC_ARCH`。`chips/sf32/sf32_calendar.c` 实现原生日历下半部，早期注册供 NuttX 初始化实时时钟，板级初始化时注册 `/dev/rtc0`。参考 NuttX `drivers/timers/{arch_rtc,rtc}.c`、`sched/clock/clock_initialize.c` 和 SDK `drivers/cmsis/sf32lb57x/{rtc,hpsys_cfg}.h`、`drivers/hal/bf0_hal_rtc.c:278–306,352–370,379–400,415–436,479–514,803–820,1000–1016`。复核了写 TR/DR 的位域、INIT 和 HCPU 影子同步。按 `tm_year` 从 1900 起算，2001–2037 年世纪位为零。未写校准备份区。
+
+这是 R3 的独占限制的特例。仅自己的日历驱动可与专用 WUT 共存。写日历前阻止与 WUT、日历闹钟或待处理唤醒竞争。相对及 UTC 请求共用一次性 WUT，后者在关机前把目标换成整秒差值。没有启用 `RTC_ALARM` 或 `RTC_PERIODIC`，没有实现通用闹钟回调和取消服务。保留原 `pm` 和 `pmram` 的构建边界。

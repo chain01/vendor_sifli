@@ -14,9 +14,28 @@ config SF32_EPD_PSRAM_OFF
 		and turn off VDD18. This loses all PSRAM contents and keeps it
 		off after wake. Leave disabled when porting PSRAM support.
 
+config SF32_EPD_PSRAM_KEEP
+	bool "Keep SFBL-initialized SiP PSRAM across HCPU Deep Sleep"
+	depends on SF32_PM && SF32LB57_EPD && ARCH_CHIP_SF32LB57GY
+	depends on !SF32_EPD_PSRAM_OFF && !ARMV8M_DCACHE
+	default n
+	help
+		For the GYD7N6 EPD board with initialized MPI1 and VDD18.
+		SRAM-only kernel. Reserve 0x60800000..0x608fffff for sfpm
+		frame validation. No external heap or DMA. No Hibernate.
+
+config SF32_EPD_CALENDAR
+	bool "Native UTC RTC /dev/rtc0 and clock seeding"
+	depends on SF32_EPD_PSRAM_OFF && RTC && RTC_DRIVER && RTC_ARCH
+	depends on RTC_DATETIME && !RTC_EXTERNAL && !RTC_ALARM && !RTC_PERIODIC
+	default n
+	help
+		HCPU calendar only, 2001..2037. UTC, one-second resolution.
+		Reserves WUT for the explicit Hibernate path. Does not use BKP.
+
 config SF32_EPD_HIBERNATE
 	bool "Allow explicit RTC reboot from Hibernate on a headless EPD"
-	depends on SF32_EPD_PSRAM_OFF && !RTC
+	depends on SF32_EPD_PSRAM_OFF && (!RTC || SF32_EPD_CALENDAR)
 	default n
 	help
 		Add the sfpm hibernate command. This is an explicit poweroff

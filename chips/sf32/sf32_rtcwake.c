@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* SF32LB57 EPD, relative RTC wake from a destructive Hibernate cycle.
- * The native RTC driver must be absent. Do not use SDK backup registers,
+ * Only the cooperating calendar driver may share RTC. Do not use BKP,
  * change the calendar, or conflate an LPTIM1 wake with an RTC reboot.
  */
 
@@ -59,6 +59,15 @@ void sf32_rtc_boot(void)
   if (g_boot.cr & PMUC_HIBER)
     {
       modifyreg32(PMUC_CR, PMUC_HIBER, 0);
+      if ((g_boot.wer & (PMUC_PA34 | PMUC_RTC)) == (PMUC_PA34 | PMUC_RTC) &&
+          (g_boot.rtc & RTC_WUTE))
+        {
+          /* Our combined one-shot. Never leave a held key re-arming
+           * Hibernate after a key or timer boot.
+           */
+          modifyreg32(PMUC_WER, PMUC_PA34, 0);
+          putreg32(PMUC_PA34, PMUC_WCR);
+        }
       putreg32(EPD_HOLD1, PMUC_PRCR1);
       putreg32(EPD_HOLD2 | PMUC_HOLD_SB, PMUC_PRCR2);
     }
@@ -75,8 +84,11 @@ void sf32_rtc_report(void)
               (g_boot.wer & PMUC_RTC) && (g_boot.isr & RTC_WUTF) &&
               (g_boot.rtc & RTC_WUTE);
 
+  bool key = (g_boot.cr & PMUC_HIBER) &&
+             (g_boot.wsr & g_boot.wer & PMUC_PA34);
+  const char *why = key ? (wake ? "both" : "key") : (wake ? "rtc" : "other");
   printf("HIB wake=%s boot=%08lx src=%08lx wer=%08lx rtc=%08lx "
-         "flags=%08lx wut=%lu\n", wake ? "rtc" : "other", g_boot.cr,
+         "flags=%08lx wut=%lu\n", why, g_boot.cr,
          g_boot.wsr, g_boot.wer, g_boot.rtc, g_boot.isr, g_boot.count);
   printf("RTC cr=%08lx isr=%08lx ps=%08lx pmu=%08lx we=%08lx ws=%08lx\n",
          getreg32(RTC_CR), getreg32(RTC_ISR), getreg32(RTC_PSCLR),

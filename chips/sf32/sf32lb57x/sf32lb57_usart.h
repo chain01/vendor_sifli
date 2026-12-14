@@ -121,6 +121,7 @@
 #define SF32LB57_USART_ISR_IDLE     (1 << 4)
 #define SF32LB57_USART_ISR_RXNE     (1 << 5)
 #define SF32LB57_USART_ISR_TC       (1 << 6)
+#define SF32LB57_USART_ISR_BUSY     (1 << 16)
 #define SF32LB57_USART_ISR_TXE      (1 << 7)
 
 /* ICR bits (usart.h): write one to clear the corresponding ISR flag */

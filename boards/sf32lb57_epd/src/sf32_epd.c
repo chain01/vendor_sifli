@@ -15,6 +15,9 @@
 #include "sf32_pinmux.h"
 #include "include/sf32_gpio.h"
 #include "include/sf32_pm.h"
+#ifdef CONFIG_SF32_I2C
+#  include "include/sf32_i2c.h"
+#endif
 
 _Static_assert(SF32LB57_HCPU_IMAGE_BASE == 0x12020000, "EPD main address");
 _Static_assert(CONFIG_RAM_START == SF32LB57_NUTTX_RAM_BASE &&
@@ -153,6 +156,24 @@ int board_app_initialize(uintptr_t arg)
       syslog(LOG_ERR, "EPD PM preparation failed\n");
       return -EIO;
     }
+
+#ifdef CONFIG_SF32_I2C
+  int ret = sf32_epd_i2c_initialize();
+  if (ret < 0)
+    {
+      syslog(LOG_ERR, "EPD I2C1 registration failed %d\n", ret);
+      return ret;
+    }
+#endif
+
+#ifdef CONFIG_SF32_EPD_CALENDAR
+  int rtc = sf32_calendar_register();
+  if (rtc < 0)
+    {
+      syslog(LOG_ERR, "EPD RTC registration failed %d\n", rtc);
+      return rtc;
+    }
+#endif
 
   syslog(LOG_INFO, "EPD PM parked\n");
 #endif

@@ -46,7 +46,7 @@
  *   - the write index comes from CNDTR (sent = size - CNDTR), which alone
  *     cannot distinguish "caught up with the producer" from "the producer
  *     lapped the consumer".  sf32_dmarx_position() therefore returns both the
- *     index and a wrap counter taken from the half/full events, and the
+ *     index and a byte base taken from full completions, and the
  *     consumer must treat a wrap gap larger than the buffer as an overwrite.
  */
 
@@ -274,26 +274,35 @@ void sf32_dmarx_stop(void)
 
 uint32_t sf32_dmarx_position(uint32_t *wraps)
 {
-  uint32_t remaining = sf32_dmac_getreg(SF32_DMAC_CH_BASE(SF32_DMAC_CH) +
-                                        SF32_DMAC_CH_CNDTR);
+  uint32_t off = SF32_DMAC_CH_BASE(SF32_DMAC_CH) + SF32_DMAC_CH_CNDTR;
+  irqstate_t flags = up_irq_save();
+  uint32_t rounds = g_dmarx_full;
+  uint32_t remaining = sf32_dmac_getreg(off);
   uint32_t produced;
+
+  /* IDLE can win arbitration with the DMA TC interrupt. If TC is
+   * pending, sample CNDTR again on the new lap. Never add HT bytes:
+   * CNDTR already spans the complete circular buffer.
+   */
+
+  if (sf32_dmac_getreg(SF32_DMAC_ISR) & SF32_DMAC_ISR_TCIF7)
+    {
+      rounds++;
+      remaining = sf32_dmac_getreg(off);
+    }
+
+  up_irq_restore(flags);
 
   if (remaining > g_dmarx_size)
     {
       remaining = g_dmarx_size;
     }
 
-  produced = g_dmarx_size - remaining;
+  produced = remaining ? g_dmarx_size - remaining : 0;
 
   if (wraps != NULL)
     {
-      /* Each half-transfer AND each transfer-complete event advances the
-       * producer by half a buffer, so the counter's unit is size/2, not size.
-       * Getting this wrong doubles the apparent position and makes the
-       * consumer deliver bytes that never arrived.
-       */
-
-      *wraps = g_dmarx_wraps * (g_dmarx_size / 2);
+      *wraps = rounds * g_dmarx_size;
     }
 
   return produced;
