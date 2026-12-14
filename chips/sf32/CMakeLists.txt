@@ -77,6 +77,14 @@ if(CONFIG_DEV_GPIO)
   list(APPEND SRCS sf32_gpio_unimplemented.c)
 endif()
 
+if(CONFIG_SF32_LPTIM)
+  list(APPEND SRCS sf32_lptim.c)
+endif()
+
+if(CONFIG_SF32_PM)
+  list(APPEND SRCS sf32_pm.c)
+endif()
+
 target_sources(arch PRIVATE ${SRCS})
 
 # SF32LB57_HCPU marks the HCPU build of a dual-core die.  It is a plain

@@ -125,18 +125,8 @@
 
 #define SF32LB57_MPI2_BASE           0x12000000
 
-/* ptab region offsets are relative to 0x12000000.
- *
- *   FTAB          0x12000000  0x00010000  (flash_board.py whitelist)
- *   Bootloader    0x12010000  0x00010000  (flash_board.py whitelist)
- *   DFU           0x12020000  0x00060000  (ptab DFU_FLASH_CODE)
- *   HCPU main     0x12200000  0x00200000  (ptab "main", HCPU_FLASH_CODE)
- *
- * flash.json of the existing firmware writes main.bin to 0x12200000 and
- * ftab.bin to 0x12000000, i.e. the application image starts with its vector
- * table at the region base.  That layout is the working hypothesis of this
- * port; the FTAB/secure-boot contract has not been read back from the board
- * yet, so 0x12200000 is a candidate and not a validated flash address.
+/* Board-specific partitions on MPI2. The EPD SFBL boots main at the
+ * same offset that the LCD layout reserves for DFU.
  */
 
 #define SF32LB57_FTAB_BASE           0x12000000
@@ -145,11 +135,18 @@
 #define SF32LB57_BOOTLOADER_BASE     0x12010000
 #define SF32LB57_BOOTLOADER_SIZE     0x00010000
 
+#ifdef CONFIG_SF32LB57_EPD
+#  define SF32LB57_DFU_BASE          0x12760000
+#  define SF32LB57_DFU_SIZE          0x00060000
+#  define SF32LB57_HCPU_IMAGE_BASE   0x12020000
+#  define SF32LB57_HCPU_IMAGE_SIZE   0x00700000
+#else
 #define SF32LB57_DFU_BASE            0x12020000
 #define SF32LB57_DFU_SIZE            0x00060000
 
 #define SF32LB57_HCPU_IMAGE_BASE     0x12200000
 #define SF32LB57_HCPU_IMAGE_SIZE     0x00200000
+#endif
 
 /* mem_map.h: PSRAM_BASE 0x60000000.  ptab psram1 is 16 MiB.  Not used by the
  * first NuttX configuration and never added to the heap.

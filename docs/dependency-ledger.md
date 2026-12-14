@@ -176,3 +176,19 @@ bash vendor/sifli/boards/sf32lb57gy_lcd/scripts/static-check.sh "$EVIDENCE/nuttx
 ```
 
 第三步的输出会随每轮构建保存在 `evidence/build-sf32lb57gy-lcd-nsh-*/static-check.txt`。
+
+---
+
+## SF32LB57GYD7N6 EPD V1.1 低功耗配置（2026-12-14）
+
+本节只适用 `boards/sf32lb57_epd/configs/{base,pm}`。上述 LCD 的地址、引脚、时钟假设和对象数不适用 EPD。PM 配置显式加入 `sf32_lptim.c`、`sf32_pm.c`、`sf32_epd.c` 和 NSH 内置命令 `sfpm.c`。基线仍用 `sf32_timer.c`。两者均不链接 SiFli HAL、RT-Thread 或预编译电源库。
+
+| 依赖或核对来源 | 范围与持有状态 | 接入其他模块前的工作 |
+| --- | --- | --- |
+| EPD 工程的 `sf32lb57-epd-gyd7n6_hcpu/ptab.json`、本机生成的 FTAB、现有 SFBL | 保留 ROM、FTAB 和 SFBL，使用引导器设置的 XIP、启动 HCLK 144 MHz、既有稳压和 Flash 时序。仅使用 main 起始处 512 KiB 与片内 SRAM0 前 128 KiB。 | 更换板卡或引导链时重新核对内存映射、分区及电源初始状态。不得把 EPD 镜像交给 LCD 下载脚本。 |
+| SiFli-SDK `drivers/cmsis/sf32lb57x/{hpsys_aon,lpsys_aon,hpsys_rcc,pmuc,gpio1,mpi}.h`、`drivers/cmsis/Include/lptim.h` | 手写必要位域。HCPU 独占 GTIM、LPTIM1、AON 唤醒线、MPI2 手动命令通道。GPIO1 的 PA18 仅在 nap 期间借用。 | 新增 RTC、GPIO、存储或多核驱动时先做资源仲裁、共享 IRQ 和 PM 回调。 |
+| SDK `drivers/hal/bf0_hal_{hpaon,lpaon,lptim,mpi,pmu,rcc}.c` 中对应流程、`middleware/system/bf0_pm.c` HCPU 路径、`drivers/Include/bf0_hal_{pinmux,rtc}.h` | 只参考寄存器操作。晶振就绪后切换低速源，保留 RC 校准回退。用片内 SRAM 中的代码降频和执行 NOR 休眠及恢复。未进行核心电压调节。 | 任何新增 XIP 外访问、DMA、外存使用或高优先级异常都需要重新审查时钟与 Flash 休眠窗口。 |
+| EPD 板的 `bsp_pinmux.c`、`bsp_lcd_tp.c`、`bsp_tf_card.c`、`examples/low_power_recorder/main.c` | 仅参考 V1.1 冷启动静态引脚及无 LCPU 业务时的待机请求。无在用面板、触控、文件系统、音频或无线业务。 | 先由各驱动接管资源，再把引脚和时钟控制移入各自 suspend/resume。不能把冷启动初态直接用于活动 TPS 或已挂载 TF。 |
+| OpenVela 本地 `apps/nshlib/nsh_command.c` | 修正内置命令索引 0 的查找。此配置的 sfpm 排在第一个。 | 上游含等效修正时可丢弃单行补丁。 |
+
+测试与复现见控制目录 `docs/SF32LB57-EPD-LOW-POWER.md`。应用地址的依据包含本地分区定义、编译检查与实际 NSH 启动，本轮未读回 Flash。

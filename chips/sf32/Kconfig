@@ -193,4 +193,21 @@ config SF32_UART_TEST
 		Also enables cycle-counter timing inside the USART interrupt, so
 		this is a diagnostic image only.  Never ship it.
 
+config SF32_LPTIM
+	bool "Use AON GTIM and LPTIM1 as the system clock"
+	depends on ARCH_CHIP_SF32LB57 && !TIMER_ARCH && !ALARM_ARCH
+	select ARCH_HAVE_TICKLESS
+	help
+		Use a continuously running low power clock with a 24-bit alarm.
+		Enable SCHED_TICKLESS, SCHED_TICKLESS_ALARM and tick arguments.
+
+config SF32_PM
+	bool "SF32LB57 HCPU low-power idle"
+	depends on PM && ARCH_IDLE_CUSTOM && SF32_LPTIM && !SMP
+	depends on SF32LB57_EPD && !SF32_UART_DMARX && !SF32_I2C && !SF32_GPIO
+	depends on !ARCH_PERF_EVENTS && SF32_USART1_BAUD = 1000000
+	help
+		Route the idle thread through the NuttX power governor. This
+		implementation assumes an HCPU-only board without active DMA.
+
 endif # ARCH_CHIP_CUSTOM
