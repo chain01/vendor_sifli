@@ -175,6 +175,16 @@ int board_app_initialize(uintptr_t arg)
     }
 #endif
 
+#ifdef CONFIG_SF32_EPD_BT
+  extern int sf32_bt_register(void);
+  int bt = sf32_bt_register();
+  if (bt < 0)
+    {
+      syslog(LOG_ERR, "EPD HCI registration failed %d\n", bt);
+      return bt;
+    }
+#endif
+
   syslog(LOG_INFO, "EPD PM parked\n");
 #endif
 #ifdef CONFIG_FS_PROCFS

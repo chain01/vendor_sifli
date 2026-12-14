@@ -236,3 +236,11 @@ bash vendor/sifli/boards/sf32lb57gy_lcd/scripts/static-check.sh "$EVIDENCE/nuttx
 在 `pm` 基础上单独启用 NuttX `RTC_DATETIME`、`RTC_DRIVER` 与 `RTC_ARCH`。`chips/sf32/sf32_calendar.c` 实现原生日历下半部，早期注册供 NuttX 初始化实时时钟，板级初始化时注册 `/dev/rtc0`。参考 NuttX `drivers/timers/{arch_rtc,rtc}.c`、`sched/clock/clock_initialize.c` 和 SDK `drivers/cmsis/sf32lb57x/{rtc,hpsys_cfg}.h`、`drivers/hal/bf0_hal_rtc.c:278–306,352–370,379–400,415–436,479–514,803–820,1000–1016`。复核了写 TR/DR 的位域、INIT 和 HCPU 影子同步。按 `tm_year` 从 1900 起算，2001–2037 年世纪位为零。未写校准备份区。
 
 这是 R3 的独占限制的特例。仅自己的日历驱动可与专用 WUT 共存。写日历前阻止与 WUT、日历闹钟或待处理唤醒竞争。相对及 UTC 请求共用一次性 WUT，后者在关机前把目标换成整秒差值。没有启用 `RTC_ALARM` 或 `RTC_PERIODIC`，没有实现通用闹钟回调和取消服务。保留原 `pm` 和 `pmram` 的构建边界。
+
+### EPD 蓝牙低功耗配置 `pmbt`（COM84，R5）
+
+- 板型为 SF32LB57GYD7N6、V1.1 EPD，使用 HCPU 和 LCPU，PSRAM 断电。HCPU 为单核 NuttX，内部 SRAM 仅分配 0x20000000–0x2001ffff，仅 I-cache。HCPU 的发送队列在 0x2007fe00，LCPU 访问时取 0x2a07fe14 的数据别名。接收队列在 0x20413a00，ROM 配置在 0x20413800。每个环形队列 512 B，其中头部 20 B，数据 492 B。共享区使用 DMB 发布读写指针。启用 D-cache 或扩大堆前必须重新划分和维护共享区。
+- 固定使用 SiFli-SDK `bc827dcf37ec479cf7793d786896a1a8b059ef37` 的 57x ROM、patch 和校准契约。控制目录 `scripts/epd_bt_sdk.sh` 用 git archive 提取该版本并逐文件校验。仅 `drivers/cmsis/sf32lb57x/{bt_rf_fulcal,lcpu_patch,pmu_ldo_update}.c` 和 `drivers/hal/{bf0_hal_efuse,bf0_hal_patch}.c` 五个 SDK 编译单元进入配置。LCPU 执行片内 ROM，补丁为厂商机器码，片内 ROM 版本由 HCI Read Local Version 查询。没有额外 LCPU 分区、RT-Thread 或全局 HAL_Init。后续替换需对照控制器版本、射频校准值和空口时序。
+- 参考 `drivers/cmsis/sf32lb57x/bf0_lcpu_init.c`、`customer/boards/sf32lb57-lcd_base/bsp_init.c`、`drivers/hal/bf0_hal_pmu_sf32lb57x.c` 的 HAL_PMU_LpCLockSelect 与 `middleware/bluetooth/service/common/bf0_bt_nvds.c` 的 LXT 和 3500 µs 启动标签。`chips/sf32/bt/sf32_radio.c` 在 48 MHz HCPU 上运行，校准期间临时打开 GPADC。RC32K 和 PMUC_CR_SEL_WDT 在蓝牙开启时独占，停机恢复。必须保留 RTC/LPTIM/GTIM 的 LXT32 和 LCPU GTIM。当前不支持同时使用独立看门狗或其他 LCPU 客户端。
+- `chips/sf32/sf32_bt.c` 持有 HP2LP 才访问低功耗域，MAILBOX2 通道 0 为 IRQn 58。标准 NuttX bt_driver_s 配合 UART_BTH4，/dev/ttyHCI0 提供 H4 字节流，物理接口是共享内存。LCPU 独立调度无线事件，HCPU 深睡开启 LP2HP_REQ/IRQ 唤醒，传输阶段持 PM_IDLE，LPWORK 处理异步 RX。控制器在线时否决 Hibernate。`sfbt` 直接控制模式与 HCI 应用互斥。测试机使用固定随机地址，禁止作为产品唯一地址。
+- 支持 HCI 命令/事件和短 ACL。出站每帧含 H4 类型最多 492 B，接收重组缓冲 1029 B。未验证 ACL 持续大流量，不提供 SCO/ISO。板级 `sfbt_link.c` 是显式限时的单连接只读 ATT 测试，MTU 23，无配对及持久数据，不能作为通用 BLE 服务端。量产须接正式主机协议栈，管理独立设备标识、缓存、流控和安全策略。

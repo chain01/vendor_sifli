@@ -42,3 +42,13 @@ config SF32_EPD_HIBERNATE
 		which discards all RAM, for a board without mounted storage,
 		active DMA or LCPU clients. Requires the EPD crystal and ROM
 		release of MPI2 NOR. Reserves the RTC wakeup timer.
+
+config SF32_EPD_BT
+	bool "SF32LB57 ROM Bluetooth controller and mailbox"
+	depends on SF32_PM && SF32_EPD_PSRAM_OFF && !SMP && SCHED_HPWORK
+	depends on UART_BTH4 && SCHED_LPWORK && !BLUETOOTH_BRIDGE
+	default n
+	help
+		GYD7N6 only. The LCPU runs the ROM controller, the HCPU owns
+		its H4 mailbox. No other Bluetooth stack or LCPU client may
+		claim the controller, LPSYS SRAM or the upper HCPU mailbox.

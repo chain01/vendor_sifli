@@ -95,6 +95,26 @@ if(CONFIG_SF32_EPD_HIBERNATE)
   list(APPEND SRCS sf32_rtcwake.c)
 endif()
 
+if(CONFIG_SF32_EPD_BT)
+  # Only these SDK translation units see the vendor CMSIS/HAL headers.
+  set(bt_root "$ENV{SF32_WORKSPACE}/prebuilts/sf32lb57-bt-bc827dcf")
+  set(bt_drv "${bt_root}/drivers")
+  set(bt_soc "${bt_drv}/cmsis/sf32lb57x")
+  set(bt_src
+    "${bt_soc}/bt_rf_fulcal.c"
+    "${bt_soc}/lcpu_patch.c"
+    "${bt_soc}/pmu_ldo_update.c"
+    "${bt_drv}/hal/bf0_hal_patch.c"
+    "${bt_drv}/hal/bf0_hal_efuse.c"
+    "${NUTTX_CHIP_ABS_DIR}/bt/sf32_radio.c")
+  set_source_files_properties(${bt_src} TARGET_DIRECTORY arch PROPERTIES
+    COMPILE_DEFINITIONS "SF32LB57X;SOC_SF32LB57X;SOC_BF0_HCPU;BF0_HCPU;LCPU_CONFIG_AUTO;SOC_SF32LB57GYD7N6"
+    INCLUDE_DIRECTORIES "${NUTTX_CHIP_ABS_DIR}/bt;${bt_soc};${bt_drv}/Include;${bt_drv}/cmsis/Include;${bt_root}/external/CMSIS/Include"
+    COMPILE_OPTIONS "-include;sf32_sdk_port.h;-Wno-comment;-Wno-strict-prototypes;-Wno-undef;-Wno-unused-variable;-Wno-unused-but-set-variable;-Wno-unused-function")
+  target_sources(arch PRIVATE ${bt_src})
+  list(APPEND SRCS sf32_bt.c)
+endif()
+
 target_sources(arch PRIVATE ${SRCS})
 
 # SF32LB57_HCPU marks the HCPU build of a dual-core die.  It is a plain

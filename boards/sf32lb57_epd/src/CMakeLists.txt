@@ -24,3 +24,7 @@ target_include_directories(board PRIVATE ${NUTTX_CHIP_ABS_DIR})
 if(CONFIG_SF32_PM)
   nuttx_add_application(NAME sfpm STACKSIZE 4096 PRIORITY 100 SRCS sfpm.c)
 endif()
+
+if(CONFIG_SF32_EPD_BT)
+  nuttx_add_application(NAME sfbt STACKSIZE 12288 PRIORITY 100 SRCS sfbt.c sfbt_link.c)
+endif()

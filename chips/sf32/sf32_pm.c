@@ -62,6 +62,13 @@ static volatile uint32_t g_deep;
 static volatile uint32_t g_wakes;
 static volatile uint32_t g_status;
 static volatile uint32_t g_slept;
+#ifdef CONFIG_SF32_EPD_BT
+extern bool sf32_bt_online(void);
+static volatile uint32_t g_btwakes;
+#define HP_WAKE_BT ((1u << 22) | (1u << 23)) /* LP2HP request + interrupt */
+#else
+#define HP_WAKE_BT 0u
+#endif
 static volatile uint32_t g_mode;
 static bool g_ready;
 static bool g_auto;
@@ -517,8 +524,20 @@ static void sf32_idle(enum pm_state_e state)
         }
       else
         {
-          g_status = aon_sleep(mode, HP_WAKE_TIMER |
-                              (receive ? HP_WAKE_GPIO : 0));
+          uint32_t wake = HP_WAKE_TIMER | (receive ? HP_WAKE_GPIO : 0);
+#ifdef CONFIG_SF32_EPD_BT
+          if (sf32_bt_online())
+            {
+              wake |= HP_WAKE_BT;
+            }
+#endif
+          g_status = aon_sleep(mode, wake);
+#ifdef CONFIG_SF32_EPD_BT
+          if (g_status & HP_WAKE_BT)
+            {
+              g_btwakes++;
+            }
+#endif
         }
       resume_rx();
       if (receive)
@@ -548,7 +567,8 @@ static void sf32_idle(enum pm_state_e state)
           g_event_done = true;
         }
 
-      if (!(g_status & (HP_WAKE_TIMER | HP_WAKE_GPIO)) && !notify)
+      if (!(g_status & (HP_WAKE_TIMER | HP_WAKE_GPIO | HP_WAKE_BT)) &&
+          !notify)
         {
           g_aborted++;
         }
@@ -659,6 +679,9 @@ static int hibernate(unsigned int seconds, bool key)
 
   flags = up_irq_save();
   if (!g_ready || g_auto || g_mode || g_release ||
+#ifdef CONFIG_SF32_EPD_BT
+      sf32_bt_online() ||
+#endif
       pm_staycount(PM_IDLE_DOMAIN, PM_NORMAL) ||
       pm_staycount(PM_IDLE_DOMAIN, PM_IDLE) != 1 ||
       pm_staycount(PM_IDLE_DOMAIN, PM_STANDBY) ||
@@ -800,6 +823,9 @@ void sf32_pm_report(void)
   printf("KEY count=%lu untimed=%lu armed=%d pad=%08lx mode=%08lx\n",
          g_keys, g_untimed, g_key_armed, getreg32(KEY_PAD),
          getreg32(PMUC_WKUP_MODE));
+#ifdef CONFIG_SF32_EPD_BT
+  printf("BTPM online=%d btwakes=%lu\n", sf32_bt_online(), g_btwakes);
+#endif
   printf("AON ready=%d light=%lu deep=%lu wakes=%lu wsr=%08lx "
          "slept=%lu pmr=%lu cr=%lx dpd=%lu rx=%lu abort=%lu auto=%d\n",
          g_ready, g_light, g_deep, g_wakes, g_status, g_slept,
