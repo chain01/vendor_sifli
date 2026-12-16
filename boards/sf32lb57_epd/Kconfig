@@ -1,0 +1,54 @@
+# SPDX-License-Identifier: Apache-2.0
+
+config SF32LB57_EPD
+	bool
+	default y
+
+config SF32_EPD_PSRAM_OFF
+	bool "Switch off unused SiP PSRAM at boot (GYD7N6 only)"
+	depends on SF32_PM && SF32LB57_EPD && ARCH_CHIP_SF32LB57GY
+	default n
+	help
+		Use only on the QFN80 EPD board with 3.3 V MPI2 NOR, no PSRAM
+		heap, display buffers or DMA clients. Disconnect SA, gate MPI1
+		and turn off VDD18. This loses all PSRAM contents and keeps it
+		off after wake. Leave disabled when porting PSRAM support.
+
+config SF32_EPD_PSRAM_KEEP
+	bool "Keep SFBL-initialized SiP PSRAM across HCPU Deep Sleep"
+	depends on SF32_PM && SF32LB57_EPD && ARCH_CHIP_SF32LB57GY
+	depends on !SF32_EPD_PSRAM_OFF && !ARMV8M_DCACHE
+	default n
+	help
+		For the GYD7N6 EPD board with initialized MPI1 and VDD18.
+		SRAM-only kernel. Reserve 0x60800000..0x608fffff for sfpm
+		frame validation. No external heap or DMA. No Hibernate.
+
+config SF32_EPD_CALENDAR
+	bool "Native UTC RTC /dev/rtc0 and clock seeding"
+	depends on SF32_EPD_PSRAM_OFF && RTC && RTC_DRIVER && RTC_ARCH
+	depends on RTC_DATETIME && !RTC_EXTERNAL && !RTC_ALARM && !RTC_PERIODIC
+	default n
+	help
+		HCPU calendar only, 2001..2037. UTC, one-second resolution.
+		Reserves WUT for the explicit Hibernate path. Does not use BKP.
+
+config SF32_EPD_HIBERNATE
+	bool "Allow explicit RTC reboot from Hibernate on a headless EPD"
+	depends on SF32_EPD_PSRAM_OFF && (!RTC || SF32_EPD_CALENDAR)
+	default n
+	help
+		Add the sfpm hibernate command. This is an explicit poweroff
+		which discards all RAM, for a board without mounted storage,
+		active DMA or LCPU clients. Requires the EPD crystal and ROM
+		release of MPI2 NOR. Reserves the RTC wakeup timer.
+
+config SF32_EPD_BT
+	bool "SF32LB57 ROM Bluetooth controller and mailbox"
+	depends on SF32_PM && SF32_EPD_PSRAM_OFF && !SMP && SCHED_HPWORK
+	depends on UART_BTH4 && SCHED_LPWORK && !BLUETOOTH_BRIDGE
+	default n
+	help
+		GYD7N6 only. The LCPU runs the ROM controller, the HCPU owns
+		its H4 mailbox. No other Bluetooth stack or LCPU client may
+		claim the controller, LPSYS SRAM or the upper HCPU mailbox.

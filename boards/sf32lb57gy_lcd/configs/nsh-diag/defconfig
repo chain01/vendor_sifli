@@ -1,0 +1,13 @@
+#
+# Bring-up / diagnostic configuration for the SF32LB57GY LCD board.
+#
+# Same as configs/nsh, but keeps the early boot instrumentation:
+#   - SF32:P cr1/brr/isr register probe from __start()
+#   - SF32:M1B entry / runtime ready / nx_start stage markers
+#
+# Use this config when a boot failure needs to be located; use configs/nsh for
+# normal runs (no extra console traffic).
+#
+#include "../nsh/defconfig"
+
+CONFIG_SF32_EARLY_DEBUG=y

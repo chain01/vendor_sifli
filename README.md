@@ -18,6 +18,21 @@ and [source notices](docs/SF57_NOTICES.md). Verify the panel label before
 refreshing an EPD. The sample configuration uses −1.50 V. Use separate build
 directories and flash only the matching board layout.
 
+## SF32LB57 low-power configurations
+
+The same branch includes the independent [EPD low-power board](boards/sf32lb57_epd/configs)
+with `base`, `pm`, `pmram`, `pmrtc` and `pmbt` configurations and the
+[LCD bring-up board](boards/sf32lb57gy_lcd/configs). They select `chips/sf32`.
+The existing `epd`, `phase2` and QuickApp profiles above select `chips/sf32lb57x`.
+Select one board configuration per build directory. The low-power code runs
+only in the profiles that enable it.
+
+Use the matching `feat/sf32lb57-vendor-arch` branches of `nuttx` and `nuttx-apps`.
+The `pmbt` profile additionally needs the pinned SiFli SDK files described in
+the [dependency ledger](docs/dependency-ledger.md). The EPD low-power images
+use application address `0x12020000`. The [LCD bring-up layout](docs/boot-contract.md)
+uses `0x12200000` for the main application and reserves `0x12020000` for DFU.
+
 ## Directory Layout (SF32LB57x)
 
 ```text

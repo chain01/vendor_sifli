@@ -1,0 +1,11 @@
+#
+# M2-A2 step 1 configuration for the SF32LB57GY LCD board.
+#
+# Same as configs/gpio (pad ownership), plus the I2C1 controller bring-up:
+# HPSYS clock gate, reset, PA22/PA23 routing, 100 kHz timing, readback check.
+#
+# Step 1 only: no transfer yet.  Use configs/nsh for normal runs.
+#
+#include "../gpio/defconfig"
+
+CONFIG_SF32_I2C=y

@@ -1,0 +1,2 @@
+#include "../pm-common.defconfig"
+CONFIG_SF32_EPD_PSRAM_KEEP=y

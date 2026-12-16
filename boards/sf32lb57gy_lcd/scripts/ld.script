@@ -1,0 +1,217 @@
+/****************************************************************************
+ * vendor/sifli/boards/sf32lb57gy_lcd/scripts/ld.script
+ *
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.  The
+ * ASF licenses this file to you under the Apache License, Version 2.0 (the
+ * "License"); you may not use this file except in compliance with the
+ * License.  You may obtain a copy of the License at
+ *
+ *   http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS, WITHOUT
+ * WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.  See the
+ * License for the specific language governing permissions and limitations
+ * under the License.
+ *
+ ****************************************************************************/
+
+/* SF32LB57GY LCD board link layout (M1A).
+ *
+ * flash (XIP through MPI2 / QSPI2):
+ *   0x12200000  start of the "main" partition, 2 MiB  (ptab / flash.json)
+ * sram (HPSYS RAM0 only):
+ *   0x20000000  128 KiB
+ *   0x20020000  end of window: the SFBL bootloader image is loaded there
+ *               (ftab[3].xip_base read back from the board), so the NuttX
+ *               heap must stop before it.  ROM patch code (0x20050000), the
+ *               ACPU reservation (0x2006fc00) and the IPC mailbox
+ *               (0x2007f800) are further away but also off limits.
+ *
+ * The image start address is no longer a guess: ftab[4] read back from the
+ * board is base=0x12200000, xip_base=0x12200000, size=0x00200000, and the
+ * HCPU image flags are 0x0002 (AUTO, not encrypted, no signature key).
+ * See docs/boot-contract.md and evidence/hw-backup-20261026/.
+ *
+ * This file is preprocessed by the NuttX CMake build, so CONFIG_* values and
+ * the linker ASSERT()s below take effect at build time.
+ */
+
+#include <nuttx/config.h>
+
+MEMORY
+{
+  flash (rx)  : ORIGIN = 0x12200000, LENGTH = 0x00200000
+  sram  (rwx) : ORIGIN = 0x20000000, LENGTH = 0x00020000
+}
+
+OUTPUT_ARCH(arm)
+EXTERN(_vectors)
+ENTRY(__start)
+
+SECTIONS
+{
+    /* Discard build-id and notes: nothing may be placed before .vectors. */
+
+    /DISCARD/ : {
+        *(.note.gnu.build-id)
+        *(.note.gnu.property)
+    }
+
+    .text : {
+        _stext = ABSOLUTE(.);
+        . = ALIGN(512);
+        KEEP(*(.vectors))
+        *(.text .text.*)
+        *(.fixup)
+        *(.gnu.warning)
+        *(.rodata .rodata.*)
+        *(.gnu.linkonce.t.*)
+        *(.glue_7)
+        *(.glue_7t)
+        *(.got)
+        *(.gcc_except_table)
+        *(.gnu.linkonce.r.*)
+        _etext = ABSOLUTE(.);
+    } > flash
+
+    .init_section : ALIGN(4) {
+        _sinit = ABSOLUTE(.);
+        KEEP(*(SORT_BY_INIT_PRIORITY(.init_array.*) SORT_BY_INIT_PRIORITY(.ctors.*)))
+        KEEP(*(.init_array EXCLUDE_FILE(*crtbegin.o *crtbegin?.o *crtend.o *crtend?.o) .ctors))
+        _einit = ABSOLUTE(.);
+    } > flash
+
+    .ARM.extab : ALIGN(4) {
+        *(.ARM.extab*)
+    } > flash
+
+    .ARM.exidx : ALIGN(4) {
+        __exidx_start = ABSOLUTE(.);
+        *(.ARM.exidx*)
+        __exidx_end = ABSOLUTE(.);
+    } > flash
+
+    .tdata : ALIGN(4) {
+        _stdata = ABSOLUTE(.);
+        *(.tdata .tdata.* .gnu.linkonce.td.*);
+        _etdata = ABSOLUTE(.);
+    } > flash
+
+    .tbss : ALIGN(4) {
+        _stbss = ABSOLUTE(.);
+        *(.tbss .tbss.* .gnu.linkonce.tb.* .tcommon);
+        _etbss = ABSOLUTE(.);
+    } > flash
+
+    /* The RAM vector table (unused in this port) must be first in SRAM. */
+
+    .ram_vectors : ALIGN(512) {
+        *(.ram_vectors)
+    } > sram
+
+    .data : ALIGN(4) {
+        _sdata = ABSOLUTE(.);
+        *(.data .data.*)
+        *(.gnu.linkonce.d.*)
+        CONSTRUCTORS
+        . = ALIGN(4);
+        _edata = ABSOLUTE(.);
+    } > sram AT > flash
+
+    .ramfunc : ALIGN(4) {
+        _sramfuncs = ABSOLUTE(.);
+        *(.ramfunc .ramfunc.*)
+        . = ALIGN(4);
+        _eramfuncs = ABSOLUTE(.);
+    } > sram AT > flash
+
+    .bss : ALIGN(4) {
+        _sbss = ABSOLUTE(.);
+        *(.bss .bss.*)
+        *(.gnu.linkonce.b.*)
+        *(COMMON)
+        /* The IDLE stack starts at _ebss and the initial MSP is
+         * _ebss + CONFIG_IDLETHREAD_STACKSIZE, which the ARMv8-M ABI requires
+         * to be 8-byte aligned.  Therefore _ebss itself must be 8-byte
+         * aligned as well.
+         */
+        . = ALIGN(8);
+        _ebss = ABSOLUTE(.);
+    } > sram
+
+    /* Load addresses used by __start() */
+
+    _eronly = LOADADDR(.data);
+    _framfuncs = LOADADDR(.ramfunc);
+
+    PROVIDE(end = .);
+    PROVIDE(_end = .);
+
+    /* Stabs debugging sections. */
+
+    .stab 0 : { *(.stab) }
+    .stabstr 0 : { *(.stabstr) }
+    .stab.excl 0 : { *(.stab.excl) }
+    .stab.exclstr 0 : { *(.stab.exclstr) }
+    .stab.index 0 : { *(.stab.index) }
+    .stab.indexstr 0 : { *(.stab.indexstr) }
+    .comment 0 : { *(.comment) }
+    .debug_abbrev 0 : { *(.debug_abbrev) }
+    .debug_info 0 : { *(.debug_info) }
+    .debug_line 0 : { *(.debug_line) }
+    .debug_pubnames 0 : { *(.debug_pubnames) }
+    .debug_aranges 0 : { *(.debug_aranges) }
+}
+
+/* Static startup-contract checks (acceptance item B-03/B-04) ***************/
+
+/* The vector table must be the first object of the image: the bootloader
+ * jumps to the image base and the hardware reads MSP/reset from there.
+ */
+
+ASSERT(ORIGIN(flash) == 0x12200000, "unexpected SF32LB57 image base")
+ASSERT(_stext == ORIGIN(flash), "text does not start at the image base")
+ASSERT(_vectors == ORIGIN(flash), "vector table is not at the image base")
+
+/* ARMv8-M requires the vector table to be naturally aligned for its size.
+ * 16 system exceptions + 106 peripheral lines = 122 entries = 488 bytes,
+ * so 512-byte alignment applies.
+ */
+
+ASSERT((_vectors & 0x1ff) == 0, "vector table is not 512-byte aligned")
+
+/* .data/.ramfunc must be stored inside the flash window and executed from
+ * RAM inside the NuttX RAM window.
+ */
+
+ASSERT(LOADADDR(.data) >= ORIGIN(flash),
+       ".data load address is below the flash window")
+ASSERT(LOADADDR(.data) + SIZEOF(.data) <= ORIGIN(flash) + LENGTH(flash),
+       ".data load image does not fit in flash")
+ASSERT(_sdata >= ORIGIN(sram) && _edata <= ORIGIN(sram) + LENGTH(sram),
+       ".data does not fit in the NuttX RAM window")
+ASSERT(_eronly == LOADADDR(.data), "_eronly must equal the .data load address")
+
+/* Stack and heap boundaries: the idle stack starts at _ebss and the heap runs
+ * from _ebss + CONFIG_IDLETHREAD_STACKSIZE to the end of the RAM window.  Both
+ * must stay inside the window and leave a usable heap.
+ */
+
+ASSERT(_sbss >= ORIGIN(sram) && _ebss <= ORIGIN(sram) + LENGTH(sram),
+       ".bss does not fit in the NuttX RAM window")
+ASSERT(_ebss + CONFIG_IDLETHREAD_STACKSIZE <= ORIGIN(sram) + LENGTH(sram),
+       "idle stack runs past the end of the NuttX RAM window")
+ASSERT((ORIGIN(sram) + LENGTH(sram)) -
+       (_ebss + CONFIG_IDLETHREAD_STACKSIZE) >= 0x8000,
+       "less than 32 KiB of heap left; reduce static RAM usage")
+
+/* The conservative RAM window must stay below HPSYS RAM1, where the SFBL
+ * bootloader image is loaded (ftab[3].xip_base = 0x20020000), and therefore
+ * also below the ROM patch / ACPU / mailbox reservations.
+ */
+
+ASSERT(ORIGIN(sram) + LENGTH(sram) <= 0x20020000,
+       "NuttX RAM window overlaps the SFBL bootloader image at 0x20020000")

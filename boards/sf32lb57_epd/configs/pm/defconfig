@@ -1,0 +1,3 @@
+#include "../pm-common.defconfig"
+CONFIG_SF32_EPD_HIBERNATE=y
+CONFIG_SF32_EPD_PSRAM_OFF=y

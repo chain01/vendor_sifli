@@ -1,0 +1,217 @@
+#
+# For a description of the syntax of this configuration file,
+# see the file kconfig-language.txt in the NuttX tools repository.
+#
+# SiFli SF32 (Cortex-M33 HCPU) chip family.
+#
+# This file is sourced through the custom-chip hook
+# (arch/dummy/Kconfig -> CONFIG_ARCH_CHIP_CUSTOM_DIR/Kconfig), therefore it
+# must stay inside "if ARCH_CHIP_CUSTOM".
+#
+# Deliberately contains no RT-Thread/SDK symbols.  The vendor SDK HAL is not
+# part of this port; only explicitly listed transitional modules may be
+# bridged, and they are registered in docs/dependency-ledger.md.
+#
+
+if ARCH_CHIP_CUSTOM
+
+comment "SiFli SF32 configuration options"
+
+choice
+	prompt "SiFli SF32 chip selection"
+	default ARCH_CHIP_SF32LB57
+
+config ARCH_CHIP_SF32LB57
+	bool "SF32LB57 family (Cortex-M33 HCPU)"
+	select ARCH_CORTEXM33
+	select ARCH_HAVE_CUSTOM_VECTORS
+	select ARCH_HAVE_FPU
+	select ARCH_HAVE_MPU
+	select ARM_HAVE_MPU_UNIFIED
+	select ARMV8M_HAVE_ICACHE
+	---help---
+		SiFli SF32LB57 single-die SoC.  This first port targets the HCPU
+		only (single core, flat build) and uses the NuttX ARMv8-M
+		Cortex-M33 implementation.
+
+		ARMV8M_HAVE_ICACHE advertises the instruction cache only.  It is
+		needed because the image executes in place from SPI NOR; whether
+		it is actually used is a separate choice (CONFIG_ARMV8M_ICACHE).
+		The data cache is deliberately not advertised yet: it changes DMA
+		buffer handling, which belongs to M3.
+
+endchoice
+
+choice
+	prompt "SF32LB57 device variant"
+	default ARCH_CHIP_SF32LB57GY
+	depends on ARCH_CHIP_SF32LB57
+
+config ARCH_CHIP_SF32LB57GY
+	bool "SF32LB57GY (SF32LB57GYD7N6)"
+	---help---
+		Variant used by the COM33 SF32LB57GY LCD board.  The part number
+		comes from the board project rtconfig.h (SOC_SF32LB57GYD7N6); the
+		package marking on the physical part has not been checked yet.
+
+endchoice
+
+# NOTE: NR_IRQS / NVIC_IRQ_FIRST / the 3 implemented priority bits are defined
+# in include/irq.h (single source of truth, with the SDK register.h citation).
+# They are deliberately not duplicated as Kconfig symbols.
+
+config SF32_EARLY_DEBUG
+	bool "SF32 early boot debug output (bring-up only)"
+	default n
+	depends on ARCH_CHIP_SF32LB57
+	---help---
+		Emit the USART register probe and the boot stage markers from
+		__start(): "SF32:P cr1=.. brr=.. isr=..", "SF32:M1B runtime ready",
+		"SF32:M1B nx_start".
+
+		This is a diagnostic aid, not normal console traffic, and it must not
+		be used as evidence that the USART driver initialised the port - the
+		real setup runs in arm_earlyserialinit() after .data/.bss are valid.
+		Leave it off for anything that is not a bring-up build.
+
+config SF32_USART1_RXBUFSIZE
+	int "USART1 receive ring size"
+	default 1024
+	range 64 8192
+	depends on ARCH_CHIP_SF32LB57
+	---help---
+		Size of the NuttX receive ring for USART1.  The default is derived
+		from the receive path: 256 bytes for the one-interrupt-per-byte
+		path, and the DMA buffer size when CONFIG_SF32_UART_DMARX is on,
+		because the DMA delivers a half buffer per event.
+
+config SF32_USART1_BAUD
+	int "USART1 console baud rate"
+	default 1000000
+	range 9600 6000000
+	depends on ARCH_CHIP_SF32LB57
+	---help---
+		Baud rate the driver programs into BRR (clock / baud, 16x
+		oversampling).  1000000 is the board baseline; 115200 is the
+		candidate debug default while the continuous-receive overrun at
+		1 Mbaud is still being investigated.
+
+config SF32_ICACHE
+	bool "Enable the Cortex-M33 instruction cache"
+	default n
+	depends on ARCH_CHIP_SF32LB57
+	---help---
+		Execute the XIP image through the instruction cache.  Measured on
+		this board: the USART interrupt handler fell from ~340 us to ~36 us.
+		Instruction cache only; the data cache waits for M3.
+
+		This is a chip option, not CONFIG_ARMV8M_ICACHE, because that symbol
+		is not reachable in the custom-chip Kconfig flow: writing it in a
+		defconfig is silently dropped and selecting ARMV8M_HAVE_ICACHE here
+		does not help.  __start() therefore programs CFGCON.IC directly,
+		with the vendor's barrier order and the entry state recorded.
+
+config SF32_UART_DMARX
+	bool "USART1 receive by circular DMA (batch C)"
+	depends on ARCH_CHIP_SF32LB57
+	default n
+	---help---
+		Receive USART1 through DMAC1 channel 7 in circular mode instead of one
+		interrupt per byte.  2 KiB buffer in HPSYS RAM0 (plenty of margin at
+		1 Mbaud: 20.48 ms of line time), half-transfer and transfer-complete
+		notifications, and a wrap counter so the consumer can tell "caught up"
+		from "the producer lapped me".
+
+		Short packets use the IDLE interrupt. PM checks both the DMA
+		producer and the tty queue before gating the request. RX is
+		unavailable during deep sleep; use BREAK with park/nap.
+
+config SF32_UART_DMARX_SLICE
+	int "Bytes moved per delivery slice"
+	default 1024
+	range 64 2048
+	depends on SF32_UART_DMARX
+	---help---
+		Upper bound on how many bytes one delivery moves.  The rest stays in
+		the DMA buffer and is moved when the tty layer asks for more input, so
+		the interrupt stays short while the DMA keeps filling.
+
+config SF32_UART_DMARX_BUFSIZE
+	int "USART1 DMA receive buffer size"
+	default 2048
+	range 256 8192
+	depends on SF32_UART_DMARX
+	---help---
+		Circular buffer for the DMA receive path.  2048 bytes is 20.48 ms of
+		line time at 1 Mbaud; that is a capacity budget, not a guarantee about
+		the longest acceptable interrupt latency.
+
+config SF32_GPIO
+	bool "SF32 GPIO pad ownership (M2-A1)"
+	default n
+	depends on ARCH_CHIP_SF32LB57
+	---help---
+		EPD uses both banks for the key input and PM-aware I2C bus.
+		LCD compiles the PA-bank GPIO access (include/sf32_gpio.h) and
+		makes the board take ownership of its M2-A1 pads: PA21 as the
+		AW9523 interrupt input with pull-up, and PA22/PA23 held as GPIO
+		inputs until the I2C1 controller routing is programmed.
+
+		This is not /dev/gpio and not the NuttX GPIO lower half.
+		CONFIG_DEV_GPIO still fails the build on purpose, so a
+		configuration cannot mistake this for finished GPIO support.
+
+config SF32_I2C
+	bool "SF32 I2C1 master"
+	depends on !SF32LB57_EPD || (SF32_PM && SF32_GPIO && I2C && I2C_DRIVER && !I2C_RESET)
+	default n
+	depends on ARCH_CHIP_SF32LB57
+	---help---
+		EPD: idle-gated master on PA20/PA21 with a named PM lock,
+		7-bit standard-mode transfers and repeated START.
+		LCD: brings I2C1 up: clock gate, controller reset, PA22/PA23
+		routing and the 100 kHz timing, with a readback check on every
+		programmed value.
+
+		LCD step 1 only: no START, address or data phase yet.  Enabling this
+		option proves the block is clocked and correctly programmed, not
+		that I2C transfers work.
+
+config SF32_UART_TEST
+	bool "Raw single-consumer USART measurement harness (H-06)"
+	default n
+	depends on ARCH_CHIP_SF32LB57 && !SYSTEM_NSH
+	---help---
+		Builds the framed raw/no-echo measurement harness as the image's
+		init task (CONFIG_INIT_ENTRYPOINT="uarttest_main").  It takes over
+		/dev/console so that exactly one task reads the port, and reports
+		loss per layer: hardware overrun (ORE), driver RDR reads versus
+		application bytes, frame sequence gaps/CRC failures, and the TX
+		direction.
+
+		Requires NSH to be disabled: the console and /dev/ttyS0 share one
+		uart_dev_s, so a second reader would steal characters and the
+		measured loss would be an artefact of the test.
+
+		Also enables cycle-counter timing inside the USART interrupt, so
+		this is a diagnostic image only.  Never ship it.
+
+config SF32_LPTIM
+	bool "Use AON GTIM and LPTIM1 as the system clock"
+	depends on ARCH_CHIP_SF32LB57 && !TIMER_ARCH && !ALARM_ARCH
+	select ARCH_HAVE_TICKLESS
+	help
+		Use a continuously running low power clock with a 24-bit alarm.
+		Enable SCHED_TICKLESS, SCHED_TICKLESS_ALARM and tick arguments.
+
+config SF32_PM
+	bool "SF32LB57 HCPU low-power idle"
+	depends on PM && ARCH_IDLE_CUSTOM && SF32_LPTIM && !SMP
+	depends on SF32LB57_EPD && SCHED_HPWORK
+	depends on !ARCH_PERF_EVENTS && SF32_USART1_BAUD = 1000000
+	help
+		Route the idle thread through the NuttX power governor. This
+		implementation accepts USART1 circular RX DMA on an HCPU-only
+		board. Transfer sources must be quiescent before XIP is suspended.
+
+endif # ARCH_CHIP_CUSTOM

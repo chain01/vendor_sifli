@@ -1,0 +1,27 @@
+#
+# For a description of the syntax of this configuration file,
+# see the file kconfig-language.txt in the NuttX tools repository.
+#
+# Board-specific configuration for the SF32LB57GY LCD board.
+#
+# Only test/diagnostic switches live here.  Drivers and their options are
+# added together with the driver, not before.
+#
+
+menu "SF32LB57GY LCD board options"
+
+config SF32LB57GY_FAULT_TEST
+	bool "Raise a controlled fault at the end of board init (H-09)"
+	default n
+	---help---
+		Builds a test-only image: after the console and /proc are up,
+		board_app_initialize() branches to a non-Thumb address on purpose,
+		which raises a UsageFault that escalates to HardFault.  The NuttX
+		fault handler then prints the register/stack dump and the board
+		recovers with a reset.
+
+		This exists to verify H-09 (fault reporting and recovery).  Never
+		enable it in a configuration meant to run normal workloads - the
+		image will fault on every boot.
+
+endmenu
